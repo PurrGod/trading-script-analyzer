@@ -1,0 +1,1 @@
+"""Market data ingestion layer — WebSocket streams, rolling buffers, and bar types."""

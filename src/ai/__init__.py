@@ -1,0 +1,1 @@
+"""Gemini AI evaluator — structured prompts, payload models, and regime evaluation."""

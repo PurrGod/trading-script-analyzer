@@ -1,0 +1,1 @@
+"""Pipeline runner — orchestrator, FastAPI control plane, CLI, and backtesting."""

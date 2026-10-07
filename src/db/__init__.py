@@ -1,0 +1,1 @@
+"""Database layer — SQLAlchemy models, repositories, and trade outcome tracking."""

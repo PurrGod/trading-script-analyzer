@@ -1,0 +1,1 @@
+"""ScalpMasterV3 indicator engine — technical indicators, POC, and signal detection."""
