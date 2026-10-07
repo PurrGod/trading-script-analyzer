@@ -1,0 +1,17 @@
+# Gitleaks configuration — extends the default ruleset.
+# Docs: https://github.com/gitleaks/gitleaks
+#
+# Run locally:
+#   gitleaks detect --source . --redact
+#   gitleaks protect --staged --redact
+
+title = "trading-script-analyzer"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Template files that contain placeholders, not real secrets"
+paths = [
+  '''(^|/)\.env\.example$''',
+]
