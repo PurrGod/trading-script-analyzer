@@ -7,7 +7,7 @@ name = "scalpmaster-pipeline"
 version = "0.1.0"
 description = "Headless ScalpMasterV3 Trading Pipeline & AI Regime Evaluator"
 authors = ["Akhilesh Nidamanuri <srinid369@gmail.com>"]
-license = { text = "MIT" }
+license = "MIT"
 readme = "README.md"
 homepage = "https://github.com/PurrGod/trading-script-analyzer"
 repository = "https://github.com/PurrGod/trading-script-analyzer"
@@ -34,7 +34,6 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Information Analysis",
 ]
 packages = [{ include = "src" }]
-python = "^3.11"
 
 [tool.poetry.urls]
 "Bug Tracker" = "https://github.com/PurrGod/trading-script-analyzer/issues"
@@ -46,8 +45,6 @@ scalpmaster = "src.runner.main:app"
 [tool.poetry.dependencies]
 python = "^3.11"
 alpaca-py = "^0.25.0"
-pandas = "^2.1.0"
-pandas-ta = "^0.3.14"
 numpy = "^1.26.0"
 sqlalchemy = { version = "^2.0", extras = ["asyncio"] }
 aiosqlite = "^0.19.0"
@@ -69,7 +66,7 @@ pre-commit = "^3.7"
 
 [[tool.poetry.source]]
 name = "PyPI"
-priority = "default"
+priority = "primary"
 
 [tool.ruff]
 line-length = 100
