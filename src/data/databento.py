@@ -11,6 +11,7 @@ and returns the standard internal DataFrame:
 
 import glob
 import os
+from datetime import date
 from typing import Optional
 
 import pandas as pd
@@ -37,6 +38,59 @@ def find_csv(data_dir: str = DEFAULT_DATA_DIR) -> Optional[str]:
         if matches:
             return matches[0]
     return None
+
+
+def date_bounds(path: str = DEFAULT_DATA_DIR) -> tuple[date | None, date | None]:
+    """Cheaply return the (first, last) ET session date covered by a CSV.
+
+    Reads only the header plus the first and last data lines instead of loading
+    the whole export. Returns ``(None, None)`` when no readable CSV exists.
+    Callers use this to avoid parsing a deep-history file that cannot contain
+    the requested session (the live context was paying a 47 MB / 4 s reload
+    every minute only to find the prior day was past the file's end date).
+    """
+    if os.path.isdir(path):
+        found = find_csv(path)
+        if not found:
+            return None, None
+        path = found
+    if not os.path.exists(path):
+        return None, None
+
+    def _parse(line: bytes):
+        try:
+            value = line.decode("utf-8", "ignore").split(",", 1)[0].strip()
+            stamp = pd.Timestamp(value)
+            if stamp.tzinfo is None:
+                stamp = stamp.tz_localize("UTC")
+            return stamp.tz_convert("America/New_York").date()
+        except Exception:
+            return None
+
+    try:
+        with open(path, "rb") as fh:
+            fh.readline()  # header
+            first_line = fh.readline()
+            first = _parse(first_line)
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            chunk = 64 * 1024
+            last_line = b""
+            while size > 0:
+                pos = max(0, size - chunk)
+                fh.seek(pos)
+                data = fh.read(size - pos)
+                lines = [ln for ln in data.splitlines() if ln.strip()]
+                if len(lines) >= 2 or pos == 0:
+                    last_line = lines[-1] if lines else b""
+                    break
+                chunk *= 2
+            last = _parse(last_line)
+        if isinstance(first, date) and isinstance(last, date):
+            return first, last
+        return first or last, last or first
+    except OSError:
+        return None, None
 
 
 def load_databento(
@@ -76,7 +130,10 @@ def load_databento(
         df = df[df["symbol"] == symbol]
 
     if df.empty:
-        logger.warning("databento_no_rows", symbol=symbol, path=path)
+        # Expected for any symbol the local cache does not cover (e.g. QQQ in
+        # a SPY-only file). Callers already fall back to live data, so this is
+        # informational, not a warning worth printing on every run.
+        logger.debug("databento_no_rows", symbol=symbol, path=path)
         return pd.DataFrame()
 
     ts = pd.to_datetime(df["ts_event"], utc=True).dt.tz_convert("US/Eastern")

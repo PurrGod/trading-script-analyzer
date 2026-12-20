@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GEX Replay</title>
+<link rel="stylesheet" href="/style.css?v=replay30">
+</head>
+<body class="replay-mode">
+<header id="header">
+  <span id="replay-title">GEX REPLAY</span>
+  <select id="replay-symbol" title="ticker"></select>
+  <span class="dim small">date</span>
+  <select id="replay-date"></select>
+  <button id="replay-play">▶ play</button>
+  <span class="dim small">speed</span>
+  <select id="replay-speed">
+    <option value="0.5">0.5×</option>
+    <option value="1" selected>1×</option>
+    <option value="2">2×</option>
+    <option value="4">4×</option>
+  </select>
+  <button id="replay-backfill" title="Backfill this session's AGGREGATE ladder + NDF/premiums from vendor history (fills minutes the collector missed; live 5s frames kept). 0DTE/other expiry ladders have no vendor history and cannot be backfilled.">⤓ backfill</button>
+  <span id="replay-backfill-status" class="dim small"></span>
+  <span class="spacer"></span>
+  <button id="panels-btn" title="show / hide / arrange panels">▦ panels</button>
+  <div id="panels-menu" class="panels-menu hidden"></div>
+  <span id="hdr-state" class="dim small"></span>
+</header>
+
+<main id="layout" data-axis="y">
+  <!-- ROW 1: GEX ladder | GEX -->
+  <section class="pane row sec-row" data-axis="x" data-min="240">
+    <div class="pane panel col" id="ladder-panel" data-min="440">
+      <div class="panel-title pt-nowrap">
+        <span class="pt-strong">GEX STRIKE LADDER</span>
+        <span id="ladder-when" class="dim small"></span>
+        <span class="pt-help dim small">purple +GEX / blue −GEX ≠ buy/sell</span>
+        <span class="spacer"></span>
+        <span class="iv-group" id="scope-group" title="strike ladder scope: aggregate or expiry selection (multi-expiry combos: ⚙ → scope)"></span>
+        <span class="iv-group" id="greek-group">
+          <button class="gk active" data-gk="gex">GEX</button>
+          <button class="gk" data-gk="dex">DEX</button>
+          <button class="gk" data-gk="vanna">VANNA</button>
+          <button class="gk" data-gk="charm">CHARM</button>
+        </span>
+        <span id="ladder-scope-tag" class="dim small"></span>
+      </div>
+      <div class="chart-wrap grow"><svg id="ladder-svg"></svg></div>
+      <div id="ladder-read" class="ladder-read"></div>
+      <div id="ladder-slider" class="ladder-slider">
+        <button id="ls-gear" class="ls-gear" title="strike-ladder settings">⚙</button>
+        <input id="ls-range" type="range" min="0" max="0" value="0" step="1"
+               title="drag or use ← → to scrub the session">
+        <button id="ls-center" title="center on spot (drag the ladder to pan)">⌖</button>
+        <button id="ls-prev" title="previous frame">◀</button>
+        <button id="ls-next" title="next frame">▶</button>
+        <button id="ls-live" title="jump to the last frame">END</button>
+        <span id="ls-pos" class="dim small"></span>
+      </div>
+      <div id="ls-settings" class="ls-settings hidden">
+        <div class="ls-row"><span class="ls-k">overlay</span><span id="set-overlay"></span></div>
+        <div class="ls-row"><span class="ls-k">scope</span><span id="set-scope"></span></div>
+        <div class="ls-row"><span class="ls-k">bars</span><span id="set-split"></span></div>
+        <div class="ls-row"><span class="ls-k">sep</span><span id="set-sep"></span></div>
+        <div class="ls-row"><span class="ls-k">range</span><span id="set-range"></span></div>
+      </div>
+    </div>
+    <div class="split" data-axis="x"></div>
+    <div class="pane panel col" id="gex-panel" data-min="300">
+      <div class="panel-title">GEX <span class="stale-tag hidden" id="gex-stale">STALE</span></div>
+      <div id="gex-summary" class="gex-summary"></div>
+      <div id="gex-levels" class="gex-levels"></div>
+      <div id="gex-read" class="gex-read scroll grow"></div>
+    </div>
+  </section>
+
+  <div class="split" data-axis="y"></div>
+
+  <!-- ROW 2: underlying chart | option contract | options chain -->
+  <section class="pane row sec-row" data-axis="x" data-min="320">
+    <div class="pane panel col" id="chart-panel" data-min="360">
+      <div class="panel-title">
+        <span>CHART</span>
+        <span id="chart-session" class="dim small"></span>
+        <span class="spacer"></span>
+        <span class="iv-group">
+          <button class="iv" data-iv="1m">1m</button>
+          <button class="iv" data-iv="5m">5m</button>
+        </span>
+        <span id="chart-note" class="dim small"></span>
+        <button id="chart-sync" title="sync chart to the strike-ladder scrubber">⇄ sync</button>
+      </div>
+      <div class="chart-wrap grow">
+        <div id="chart"></div><div id="chart-labels" class="chart-labels"></div>
+        <div id="chart-legend" class="chart-legend"></div>
+      </div>
+      <div id="chart-slider" class="ladder-slider">
+        <input id="cs-range" type="range" min="0" max="0" value="0" step="1"
+               title="scrub the chart through the session">
+        <button id="cs-live">END</button>
+        <span id="cs-when" class="dim small">—</span>
+      </div>
+    </div>
+    <div class="split" data-axis="x"></div>
+    <div class="pane panel col" id="optchart-panel" data-min="340">
+      <div class="panel-title">
+        <span class="pt-strong">OPTION CONTRACT</span>
+        <span id="optchart-title" class="dim small">select a strike →</span>
+        <span class="spacer"></span>
+        <span class="iv-group">
+          <button class="oiv" data-oiv="1m">1m</button>
+          <button class="oiv" data-oiv="5m">5m</button>
+          <button class="oiv" data-oiv="15m">15m</button>
+        </span>
+        <button id="opt-rth" title="regular hours only (09:30–16:00 ET)">RTH</button>
+        <button id="opt-vol" title="show traded volume">vol</button>
+        <button id="opt-link" title="link zoom / pan to the CHART">⇄ link</button>
+      </div>
+      <div class="chart-wrap grow">
+        <div id="optchart"></div>
+        <div id="optchart-legend" class="chart-legend"></div>
+      </div>
+    </div>
+    <div class="split" data-axis="x"></div>
+    <div class="pane panel col" id="chain-panel" data-min="320">
+      <div class="panel-title">
+        <span class="pt-strong">OPTIONS CHAIN</span>
+        <span id="chain-when" class="dim small"></span>
+        <span class="spacer"></span>
+        <select id="chain-side" title="filter contracts">
+          <option value="">C+P</option>
+          <option value="C">calls</option>
+          <option value="P">puts</option>
+        </select>
+        <input id="chain-find" class="chain-find" placeholder="strike" />
+      </div>
+      <div id="chain-days" class="chain-days hidden"></div>
+      <div id="chain-note" class="chain-note dim small"></div>
+      <div id="chain-list" class="chain-list scroll grow"></div>
+    </div>
+  </section>
+
+  <div class="split" data-axis="y"></div>
+
+  <!-- ROW 3: FLOW | STRIKE HISTORY -->
+  <section class="pane row sec-row" data-axis="x" data-min="200">
+    <div class="pane panel col" id="flow-panel" data-min="360">
+      <div class="panel-title pt-nowrap">
+        <span class="pt-strong">FLOW · NDF vs PRICE</span>
+        <span class="spacer"></span>
+        <select id="flow-win" title="which divergence window is highlighted">
+          <option value="1">1m</option>
+          <option value="5" selected>5m</option>
+          <option value="10">10m</option>
+          <option value="20">20m</option>
+          <option value="30">30m</option>
+        </select>
+      </div>
+      <div class="flow-body grow">
+        <div class="chart-wrap grow"><svg id="flow-svg"></svg></div>
+        <div id="flow-read" class="flow-read scroll"></div>
+      </div>
+    </div>
+    <div class="split" data-axis="x"></div>
+    <div class="pane panel col" id="hist-panel" data-min="320">
+      <div class="panel-title">STRIKE HISTORY <span id="hist-note" class="dim small"></span></div>
+      <div class="chart-wrap grow"><svg id="strike-history-svg"></svg></div>
+    </div>
+  </section>
+</main>
+
+<!-- Panels hidden by the layout engine live here so their charts/state survive -->
+<div id="panel-stash" class="hidden"></div>
+
+<div id="ladder-tip" class="hidden"></div>
+<!-- ids app.js touches at load, not used by replay (hidden) -->
+<div hidden>
+  <select id="read-hour"></select>
+  <select id="read-min"></select>
+  <div id="cal-tip" class="hidden"></div>
+</div>
+
+<script src="/vendor/lightweight-charts.standalone.production.js"></script>
+<script src="/app.js?v=replay30"></script>
+</body>
+</html>

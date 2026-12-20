@@ -21,6 +21,29 @@ os.environ.setdefault("SYMBOLS", "SPY,QQQ")
 os.environ.setdefault("LOG_LEVEL", "DEBUG")
 # ───────────────────────────────────────────────────────────────────────
 
+# ── Keep GUI tests off the screen ─────────────────────────────────────
+# Tk windows created by tests would pop up on the desktop and stay up for the
+# whole run. Make them fully transparent and borderless instead: they stay
+# mapped so layout/geometry logic still runs, but nothing is drawn. (Withdrawn
+# windows are never laid out, which breaks sash and size assertions.) Set
+# SCALP_TEST_WINDOWS=1 to show them while debugging a layout.
+import tkinter as _tk  # noqa: E402
+
+if os.environ.get("SCALP_TEST_WINDOWS") != "1" and not getattr(_tk.Tk, "_scalp_quiet", False):
+    _tk_init = _tk.Tk.__init__
+
+    def _quiet_tk_init(self, *args, **kwargs):
+        _tk_init(self, *args, **kwargs)
+        try:
+            self.attributes("-alpha", 0.0)
+            self.overrideredirect(True)
+        except _tk.TclError:  # pragma: no cover - WM without alpha support
+            self.withdraw()
+
+    _tk.Tk.__init__ = _quiet_tk_init
+    _tk.Tk._scalp_quiet = True
+# ───────────────────────────────────────────────────────────────────────
+
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
@@ -169,3 +192,23 @@ def mock_gemini_client():
     client = MagicMock()
     client.generate_content = AsyncMock()
     return client
+
+@pytest.fixture(autouse=True)
+def _isolated_app_db(tmp_path, monkeypatch):
+    """Never let a test open the production data/trades.db.
+
+    src/db/database.py builds a lazy module-level engine from
+    settings.database_url (sqlite+aiosqlite:///./data/trades.db). Anything that
+    calls init_db() — the backtest engine does — therefore opened the LIVE 279 MB
+    database, and while scalpmaster-watch was writing it SQLite raised
+    "database is locked", failing an unrelated test. Point each test at its own
+    temp file and clear the cached engine first.
+    """
+    from src.config import settings
+    from src.db import database as db
+
+    monkeypatch.setattr(settings, "database_url",
+                        f"sqlite+aiosqlite:///{tmp_path / 'trades.db'}")
+    db.reset_engine()
+    yield
+    db.reset_engine()

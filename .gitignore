@@ -4,6 +4,7 @@
 .env
 .env.*
 !.env.example
+/conf/
 
 # ---------------------------------------------------------------------------
 # Python
@@ -28,6 +29,7 @@ env/
 .mypy_cache/
 .pyright/
 .ipynb_checkpoints/
+.cache/
 
 # ---------------------------------------------------------------------------
 # Test / coverage artifacts
@@ -38,39 +40,60 @@ coverage.xml
 htmlcov/
 
 # ---------------------------------------------------------------------------
-# Generated market data & local state  (reproducible; see data/README.md)
+# Generated market data & local state  (runtime / licensed data is never source)
 # ---------------------------------------------------------------------------
+data/
 data/*.db
 data/*.sqlite
 data/*.sqlite3
 data/*.parquet
 data/*.csv
 data/*.json
-data/equs-mini/
-data/equs-mini-3yr/
-.cache/
+data/*.jsonl
+data/*.zip
+data/*.db-*
+data/*.sqlite-*
+data/equs-mini*/
+data/opra-*/
+data/briefs/
+data/journal-backups/
+data/power_hour_study/
+data/orderflow-sample/
+data/web_prefs/
+data/backtests/
+data/history/
+data/repairs/
+data/backfill_*/
+data/api_probe_*/
+data/.gex_archive.lock
+data/gex_live_*.json
+data/gex_archive_*.jsonl
+data/gex_*_audit.jsonl
+data/gex_alerts_*.jsonl
+data/context_state_*.jsonl
+data/scanner_events_*.jsonl
+data/signal_outcomes.jsonl
+data/taken_signals.jsonl
+data/itick_*.jsonl
+data/webull_*.jsonl
+data/webull_validation*.jsonl
+data/webull_ticks*.jsonl
 
 # ---------------------------------------------------------------------------
-# Generated plots / analysis output
+# Generated plots / one-off dumps / logs
 # ---------------------------------------------------------------------------
 *.png
-!docs/**/*.png
+*.log
+/gex.json
+/greeks.json
 
 # ---------------------------------------------------------------------------
-# IDE
+# IDE / OS / local agent tooling
 # ---------------------------------------------------------------------------
 .vscode/
 .idea/
 *.swp
-
-# ---------------------------------------------------------------------------
-# OS
-# ---------------------------------------------------------------------------
 .DS_Store
 Thumbs.db
-desktop.ini
-
-# ---------------------------------------------------------------------------
-# Logs
-# ---------------------------------------------------------------------------
-*.log
+.opencode/
+.serena/

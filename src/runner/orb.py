@@ -41,8 +41,12 @@ async def _load_day(symbol: str, live: bool = True) -> pd.DataFrame:
         )
         df = _standardize_df(raw)
     else:
-        end = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        start = (datetime.now(timezone.utc) - timedelta(days=4)).strftime("%Y-%m-%d")
+        from zoneinfo import ZoneInfo
+
+        # ET session date, never UTC: after 19:00 ET the UTC date is tomorrow.
+        now_et = datetime.now(ZoneInfo("America/New_York"))
+        end = now_et.strftime("%Y-%m-%d")
+        start = (now_et - timedelta(days=4)).strftime("%Y-%m-%d")
         df = await fetch_cached(symbol, start, end, "1m")
 
     if df.empty:

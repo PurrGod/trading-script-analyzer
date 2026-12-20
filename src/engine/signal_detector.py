@@ -318,9 +318,16 @@ class SignalDetector:
             A populated Signal dataclass.
         """
         timestamp = df.index[idx]
-        if not hasattr(timestamp, "tzinfo") or timestamp.tzinfo is None:
+        # Normalize to a tz-aware pandas Timestamp regardless of whether the
+        # index yields a pandas Timestamp or a plain datetime. A plain
+        # datetime can already be tz-aware (e.g. live bars), so checking only
+        # tzinfo is not enough — always coerce through pd.Timestamp.
+        timestamp = pd.Timestamp(timestamp)
+        if timestamp.tzinfo is None:
             # Assume naive timestamps are UTC
-            timestamp = pd.Timestamp(timestamp, tz="UTC")
+            timestamp = timestamp.tz_localize("UTC")
+        else:
+            timestamp = timestamp.tz_convert("UTC")
 
         entry_price = float(df["close"].values[idx])
 
@@ -335,6 +342,9 @@ class SignalDetector:
             "poc": float(ind["poc"]),
             "distance_to_poc": round(abs(entry_price - ind["poc"]), 4),
             "atr": float(ind["atr"][idx]) if not np.isnan(ind["atr"][idx]) else None,
+            "high_volume": bool(ind["high_vol"][idx]),
+            "volume_ratio": (float(df["volume"].values[idx] / ind["vol_ma"][idx])
+                             if np.isfinite(ind["vol_ma"][idx]) and ind["vol_ma"][idx] > 0 else None),
         }
 
         return Signal(
@@ -344,5 +354,3 @@ class SignalDetector:
             entry_price=entry_price,
             indicator_snapshot=snapshot,
         )
-
-

@@ -39,6 +39,21 @@ def _get_session_factory() -> async_sessionmaker:
     return _session_factory
 
 
+def reset_engine() -> None:
+    """Drop the cached engine/session factory (tests).
+
+    The engine is a module global built from `settings.database_url`, which
+    points at the PRODUCTION `data/trades.db`. Anything that calls `init_db()`
+    (e.g. the backtest engine) therefore opens the live database, and while
+    `scalpmaster-watch` is writing it SQLite answers "database is locked".
+    Clearing the globals lets a test point `settings.database_url` somewhere
+    harmless before the first access.
+    """
+    global _engine, _session_factory
+    _engine = None
+    _session_factory = None
+
+
 async def init_db() -> None:
     """Create all database tables if they don't already exist.
 

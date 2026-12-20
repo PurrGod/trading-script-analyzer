@@ -21,8 +21,10 @@ HTFTrend = Literal["up", "down", "flat"]
 def resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
     """Resample 1-min OHLCV to a higher timeframe.
 
-    Uses label="right", closed="right" so each HTF bar closes at its
-    timestamp.  Open = first, high = max, low = min, close = last,
+    Input timestamps mark the START of a minute. Use closed="left" and
+    label="right": [09:30,09:35) is first available at 09:35. A 09:35
+    minute candle must not leak into an interval already labeled closed.
+    Open = first, high = max, low = min, close = last,
     volume = sum over the interval.
 
     Args:
@@ -33,8 +35,8 @@ def resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
     Returns:
         Resampled OHLCV DataFrame.
     """
-    return (
-        df.resample(rule, closed="right", label="right")
+    result = (
+        df.resample(rule, closed="left", label="right")
         .agg({
             "open": "first",
             "high": "max",
@@ -44,6 +46,9 @@ def resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
         })
         .dropna()
     )
+    expected = int(pd.Timedelta(rule) / pd.Timedelta(minutes=1))
+    counts = df["close"].resample(rule, closed="left", label="right").count()
+    return result.loc[counts.reindex(result.index) == expected]
 
 
 def htf_trend(
@@ -112,4 +117,8 @@ def add_htf_columns(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
     df["htf_5m_trend"] = htf_trend(df, "5min")
     df["htf_15m_trend"] = htf_trend(df, "15min")
+    for rule, column in (("5min", "htf_5m_ready"), ("15min", "htf_15m_ready")):
+        htf = resample_ohlcv(df, rule)
+        ready = pd.Series(np.arange(len(htf)) >= 49, index=htf.index)
+        df[column] = ready.reindex(df.index, method="ffill").eq(True)
     return df

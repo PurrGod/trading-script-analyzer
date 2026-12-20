@@ -1,15 +1,22 @@
-"""Repository layer — async CRUD operations for Signal and TradeOutcome models.
+"""Repository layer — async CRUD for Signal, TradeOutcome and outcome labels.
 
 Provides a clean data access layer so business logic never writes raw SQL.
 All methods are async and accept an AsyncSession as the first argument.
 """
 
+import json
 from typing import List, Optional
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.db.models import Signal, SignalStatus, TradeOutcome
+from src.db.models import (
+    Signal,
+    SignalFeature,
+    SignalOutcome,
+    SignalStatus,
+    TradeOutcome,
+)
 from src.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -136,3 +143,136 @@ class TradeOutcomeRepository:
             reason=outcome.exit_reason,
         )
         return outcome
+
+
+class SignalOutcomeRepository:
+    """Async CRUD repository for forward-return labels (factor validation)."""
+
+    async def create(
+        self, session: AsyncSession, outcome: SignalOutcome
+    ) -> SignalOutcome:
+        session.add(outcome)
+        await session.flush()
+        logger.debug(
+            "forward_outcome_created",
+            symbol=outcome.symbol,
+            signal_type=outcome.signal_type,
+            resolved=outcome.resolved,
+            return_bps=outcome.return_bps,
+        )
+        return outcome
+
+    async def get_by_identity(
+        self, session: AsyncSession, symbol: str, signal_type: str, bar_ts
+    ) -> Optional[SignalOutcome]:
+        """Look up a label by (symbol, type, bar) so re-polls don't duplicate."""
+        result = await session.execute(
+            select(SignalOutcome).where(
+                SignalOutcome.symbol == symbol,
+                SignalOutcome.signal_type == signal_type,
+                SignalOutcome.bar_ts == bar_ts,
+            )
+        )
+        return result.scalars().first()
+
+    async def upsert(self, session: AsyncSession, outcome: SignalOutcome) -> SignalOutcome:
+        """Insert, or update the existing row for the same signal identity.
+
+        watch re-derives the same signal on every poll until enough forward
+        bars exist; without an upsert the table would fill with duplicates and
+        the last write would be the final, resolved label.
+        """
+        existing = await self.get_by_identity(
+            session, outcome.symbol, outcome.signal_type, outcome.bar_ts
+        )
+        if existing is None:
+            return await self.create(session, outcome)
+        # A later, shorter poll must not erase a completed forward window.
+        if existing.resolved and (
+            not outcome.resolved or outcome.bars_available < existing.bars_available
+        ):
+            return existing
+        for column in (
+            "entry_price", "horizon_bars", "resolved", "bars_available",
+            "return_bps", "return_pct", "mfe_atr", "mae_atr", "mfe_price",
+            "mae_price", "bars_to_mfe", "bars_to_mae", "target_hit",
+            "stop_hit", "bars_to_target", "bars_to_stop", "exit_price",
+            "max_close", "min_close",
+        ):
+            setattr(existing, column, getattr(outcome, column))
+        if outcome.signal_id is not None:
+            existing.signal_id = outcome.signal_id
+        await session.flush()
+        return existing
+
+    async def list_resolved(
+        self, session: AsyncSession, symbol: Optional[str] = None
+    ) -> List[SignalOutcome]:
+        query = select(SignalOutcome).where(SignalOutcome.resolved.is_(True))
+        if symbol:
+            query = query.where(SignalOutcome.symbol == symbol)
+        result = await session.execute(query.order_by(SignalOutcome.bar_ts))
+        return list(result.scalars().all())
+
+
+class SignalFeatureRepository:
+    """First-write-wins detection snapshots; outcomes are updated separately."""
+
+    async def upsert(
+        self, session: AsyncSession, feature: SignalFeature
+    ) -> SignalFeature:
+        result = await session.execute(
+            select(SignalFeature).where(
+                SignalFeature.symbol == feature.symbol,
+                SignalFeature.signal_type == feature.signal_type,
+                SignalFeature.bar_ts == feature.bar_ts,
+            )
+        )
+        existing = result.scalars().first()
+        if existing is None:
+            session.add(feature)
+            await session.flush()
+            return feature
+        if existing.signal_id is None and feature.signal_id is not None:
+            existing.signal_id = feature.signal_id
+        await session.flush()
+        return existing
+
+    async def list_all(
+        self, session: AsyncSession, symbol: Optional[str] = None
+    ) -> List[SignalFeature]:
+        query = select(SignalFeature)
+        if symbol:
+            query = query.where(SignalFeature.symbol == symbol)
+        result = await session.execute(query.order_by(SignalFeature.bar_ts))
+        return list(result.scalars().all())
+
+    @staticmethod
+    def to_feature(
+        *, symbol: str, signal_type: str, bar_ts, ctx: dict,
+        verdict: str | None = None, signal_id: int | None = None,
+    ) -> SignalFeature:
+        """Build a SignalFeature from a signal context dict.
+
+        Promotes the fields analysis groups by and stores the whole context as
+        JSON so a newly logged factor needs no schema change.
+        """
+        gex = ctx.get("gex") or {}
+        return SignalFeature(
+            signal_id=signal_id,
+            symbol=symbol,
+            signal_type=signal_type,
+            bar_ts=bar_ts,
+            verdict=verdict,
+            score=ctx.get("score"),
+            tier=ctx.get("tier"),
+            gex_net=gex.get("gex_net"),
+            gex_regime=gex.get("gex_regime"),
+            gex_shape=gex.get("gex_shape"),
+            gex_flip=gex.get("gex_flip"),
+            ndf=gex.get("ndf"),
+            net_premium=gex.get("net_premium"),
+            net_premium_0dte=gex.get("net_premium_0dte"),
+            velocity=gex.get("gex_velocity"),
+            features=json.dumps(ctx, default=str, allow_nan=False),
+        )

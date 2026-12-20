@@ -41,6 +41,32 @@ def _pdf(x: float) -> float:
     return np.exp(-0.5 * x * x) / np.sqrt(2.0 * np.pi)
 
 
+def live_spot(symbol: str) -> Optional[float]:
+    """Most recent underlying price, including pre/post-market.
+
+    A daily bar is the wrong source here: yfinance may hand back *yesterday's*
+    completed close (or today's partial bar) depending on the request, which
+    silently mis-prices every GEX strike. Prefer the latest 1-min print with
+    ``prepost=True`` and fall back to the last daily close only if that fails.
+    """
+    import yfinance as yf
+
+    try:
+        pm = yf.Ticker(symbol).history(period="1d", interval="1m", prepost=True)
+        if len(pm):
+            return float(pm["Close"].iloc[-1])
+    except Exception:
+        logger.debug("live_spot_intraday_failed", symbol=symbol, exc_info=True)
+
+    try:
+        h = yf.Ticker(symbol).history(period="5d", interval="1d")
+        if len(h):
+            return float(h["Close"].iloc[-1])
+    except Exception:
+        logger.debug("live_spot_daily_failed", symbol=symbol, exc_info=True)
+    return None
+
+
 def black_scholes_gamma(
     spot: float, strike: float, iv: float, t_years: float, r: float = RISK_FREE_RATE,
 ) -> float:

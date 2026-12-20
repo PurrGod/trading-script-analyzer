@@ -1,6 +1,9 @@
-"""CLI for the manual trade journal.
+"""CLI for the private, editable broker-synced journal.
 
 Commands:
+    journal          # sync read-only Webull history, then review
+    journal --offline
+    journal edit ID --notes ...
     journal add      # log a completed trade (interactive or flags)
     journal skip     # log a signal you did NOT take
     journal stats    # win rate, expectancy, profit factor, breakdowns
@@ -24,7 +27,48 @@ from src.journal.store import (
     session_for,
 )
 
-journal_app = typer.Typer(help="Manual trade journal for live Webull scalps.")
+journal_app = typer.Typer(help="Webull sync + editable trade journal (query-only broker access).")
+
+
+def _options():
+    import click
+
+    ctx = click.get_current_context(silent=True)
+    return (ctx.obj or {}) if ctx else {}
+
+
+def _database():
+    from src.journal.workflow import open_journal
+
+    return open_journal(_options().get("journal_db"))
+
+
+@journal_app.callback(invoke_without_command=True)
+def journal(
+    ctx: typer.Context,
+    offline: bool = typer.Option(False, "--offline", help="Review cached journal; no Webull requests"),
+    db: Optional[str] = typer.Option(None, "--db", help="SQLite journal path (or JOURNAL_DB)"),
+    account: Optional[str] = typer.Option(None, "--account", help="Account type, last four or ID"),
+    days: int = typer.Option(7, "--days", min=1, max=90, help="Calendar days of history to sync"),
+):
+    """With no subcommand: sync new broker data, then review/add notes."""
+    ctx.obj = {"journal_db": db, "account": account, "days": days, "offline": offline}
+    if ctx.invoked_subcommand is not None:
+        return
+    from src.journal.webull_history import HistoryError
+    from src.journal.workflow import display_entries, review, sync_journal
+
+    with _database() as journal_db:
+        if not offline:
+            try:
+                sync_journal(journal_db, account=account, days=days, interactive=sys.stdin.isatty())
+            except HistoryError as exc:
+                typer.echo(f"Sync unavailable: {exc}. Showing cached journal; "
+                           "no broker edits made.")
+        if sys.stdin.isatty():
+            review(journal_db)
+        else:
+            display_entries(journal_db)
 
 
 def _opt(value, label: str, default):
@@ -114,7 +158,11 @@ def add(
         skipped="N",
         notes=_opt(notes, "Notes", "") or "",
     )
-    saved = append_trade(trade, file)
+    if file:
+        saved = append_trade(trade, file)
+    else:
+        with _database() as db:
+            saved = db.append_manual(trade)
     color = _C["green"] if saved.pnl_dollars >= 0 else _C["red"]
     typer.echo(
         f"\n  Logged #{saved.id}: {saved.symbol} {saved.direction} "
@@ -150,7 +198,11 @@ def skip(
         skipped="Y",
         notes=_opt(notes, "Why did you skip?", "") or "",
     )
-    saved = append_trade(trade, file)
+    if file:
+        saved = append_trade(trade, file)
+    else:
+        with _database() as db:
+            saved = db.append_manual(trade)
     typer.echo(f"\n  Logged skipped #{saved.id}: {saved.symbol} {saved.direction} {saved.signal_type} @ {entry_time}")
 
 
@@ -159,16 +211,32 @@ def stats(
     file: Optional[str] = typer.Option(None, "--file", help="Journal CSV path"),
 ):
     """Show the metrics that tell you whether you have a real edge."""
-    trades = load_trades(file)
+    if file:
+        trades = load_trades(file)
+        location = journal_path(file)
+    else:
+        with _database() as db:
+            trades = db.trades()
+            location = db.path
+            entries = db.entries()
+            incomplete = sum(e.get("state") != "complete" or bool(e.get("excluded"))
+                             for e in entries)
+            if incomplete:
+                typer.echo(f"Excluded {incomplete} incomplete/unsupported/"
+                           "manually excluded entries from stats.")
+            if (any(e["source_key"].startswith("webull:") for e in entries)
+                    and any(e["source_key"].startswith(("manual:", "legacy:")) for e in entries)):
+                typer.echo("Manual + broker entries coexist. Review/merge any duplicates "
+                           "before interpreting combined stats.")
     if not trades:
-        typer.echo(f"No trades logged yet. Journal: {journal_path(file)}")
+        typer.echo(f"No completed trades logged yet. Journal: {location}")
         return
 
     s = compute_stats(trades)
     taken = s["taken"]
 
     typer.echo(f"\n{'=' * 58}")
-    typer.echo(f"  {_C['bold']}TRADE JOURNAL — {journal_path(file)}{_C['reset']}")
+    typer.echo(f"  {_C['bold']}TRADE JOURNAL — {location}{_C['reset']}")
     typer.echo(f"{'=' * 58}")
     typer.echo(f"  Logged: {s['total_logged']}   Taken: {taken['count']}   "
                f"Skipped: {s['skipped']['count'] if s['skipped'] else 0}")
@@ -176,7 +244,7 @@ def stats(
                f"Win rate: {_C['bold']}{taken['win_rate_pct']:.1f}%{_C['reset']}")
     typer.echo("")
     total_color = _C["green"] if s["total_pnl"] >= 0 else _C["red"]
-    typer.echo(f"  Net P&L:      {total_color}{_C['bold']}${s['total_pnl']:+,.2f}{_C['reset']}")
+    typer.echo(f"  Gross P&L:    {total_color}{_C['bold']}${s['total_pnl']:+,.2f}{_C['reset']} (before fees)")
     typer.echo(f"  Expectancy:   ${s['expectancy']:+.2f} per trade")
     typer.echo(f"  Avg win:      ${s['avg_win']:+.2f}    Avg loss: ${s['avg_loss']:+.2f}")
     typer.echo(f"  Profit factor:{s['profit_factor']:.2f}   "
@@ -218,8 +286,15 @@ def stats(
 def list_trades(
     limit: int = typer.Option(20, help="How many recent trades to show"),
     file: Optional[str] = typer.Option(None, "--file", help="Journal CSV path"),
+    all_entries: bool = typer.Option(False, "--all", help="Include archived rows/edits"),
 ):
     """Show the most recent logged trades."""
+    if not file:
+        from src.journal.workflow import display_entries
+
+        with _database() as db:
+            display_entries(db, limit=limit, include_inactive=all_entries)
+        return
     trades = load_trades(file)
     if not trades:
         typer.echo("No trades logged yet.")
@@ -239,12 +314,39 @@ def list_trades(
     typer.echo("")
 
 
+@journal_app.command("groups")
+def list_trade_groups():
+    """List explicitly grouped trades and their combined gross P&L."""
+    with _database() as db:
+        groups = db.groups()
+    if not groups:
+        typer.echo("No trade groups yet. In review, enter multiple same-day IDs "
+                   "separated by commas.")
+        return
+    typer.echo("\n  GROUP  DATE        TITLE                         TRADE IDs              COMPLETE  "
+               "COMBINED GROSS P&L")
+    typer.echo("  " + "─" * 112)
+    for group in groups:
+        pnl = f"${group['gross_pnl']:+.2f}" if group["complete_count"] else "—"
+        member_ids = ",".join(str(identity) for identity in group["member_ids"])
+        typer.echo(f"  G{group['id']:<5} {group['date']:<11} {group['title'][:29]:<30} "
+                   f"{member_ids:<22} {group['complete_count']:>3}       "
+                   f"{pnl:>12}")
+    typer.echo("\nCombined P&L is gross, before fees; only active, complete, "
+               "non-excluded trades count.")
+
+
 @journal_app.command("export")
 def export(
     dest: str = typer.Argument(..., help="Destination path, e.g. ~/trades.csv"),
     file: Optional[str] = typer.Option(None, "--file", help="Journal CSV path"),
 ):
-    """Copy the journal CSV to another location (e.g. for upload to Sheets)."""
+    """Export completed SQLite entries; --file retains explicit legacy CSV behavior."""
+    if not file:
+        with _database() as db:
+            db.export_csv(dest)
+        typer.echo(f"Exported completed trades → {dest}")
+        return
     import shutil
 
     src = journal_path(file)
@@ -253,3 +355,122 @@ def export(
         return
     shutil.copy(src, dest)
     typer.echo(f"Copied {src} → {dest}")
+
+
+@journal_app.command("sync")
+def sync(
+    account: Optional[str] = typer.Option(None, "--account"),
+    days: Optional[int] = typer.Option(None, "--days", min=1, max=90),
+):
+    """Fetch all history pages read-only; never overwrite annotations/overrides."""
+    from src.journal.webull_history import HistoryError
+    from src.journal.workflow import sync_journal
+
+    if _options().get("offline"):
+        typer.echo("Offline mode: no Webull requests made.")
+        return
+    try:
+        with _database() as db:
+            sync_journal(db, account=account or _options().get("account"),
+                         days=days or _options().get("days", 7), interactive=sys.stdin.isatty())
+    except HistoryError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(1) from None
+
+
+@journal_app.command("accounts")
+def accounts():
+    """Show masked account choices. No order/account mutations."""
+    from src.journal.webull_history import HistoryError
+    from src.journal.workflow import account_label, broker_client
+
+    if _options().get("offline"):
+        typer.echo("Offline mode: no Webull requests made.")
+        return
+    try:
+        for index, account in enumerate(broker_client().accounts(), 1):
+            typer.echo(f"{index}. {account_label(account)}")
+    except HistoryError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(1) from None
+
+
+@journal_app.command("show")
+def show(identity: int = typer.Argument(...), broker: bool = typer.Option(False, "--broker")):
+    """Show saved notes/overrides, or the underlying broker projection."""
+    from src.journal.workflow import show_entry
+
+    with _database() as db:
+        if broker:
+            import json
+
+            typer.echo(json.dumps(db.get(identity)["broker"], indent=2))
+        else:
+            show_entry(db, identity)
+
+
+@journal_app.command("review")
+def review_entries():
+    """Review/edit cached entries without an implicit network request."""
+    from src.journal.workflow import display_entries, review
+
+    with _database() as db:
+        if sys.stdin.isatty():
+            review(db)
+        else:
+            display_entries(db)
+
+
+@journal_app.command("edit")
+def edit_entry(
+    identity: int = typer.Argument(...),
+    notes: Optional[str] = typer.Option(None, "--notes"),
+    thesis: Optional[str] = typer.Option(None, "--thesis"),
+    exit_reason: Optional[str] = typer.Option(None, "--exit-reason"),
+    followed_plan: Optional[str] = typer.Option(None, "--followed-plan"),
+    entry_price: Optional[float] = typer.Option(None, "--entry-price"),
+    exit_price: Optional[float] = typer.Option(None, "--exit-price"),
+    entry_time: Optional[str] = typer.Option(None, "--entry-time"),
+    exit_time: Optional[str] = typer.Option(None, "--exit-time"),
+    sets: Optional[list[str]] = typer.Option(None, "--set", help="FIELD=VALUE; repeatable"),
+    reviewed: bool = typer.Option(True, "--reviewed/--unreviewed"),
+):
+    """Save an editable overlay. Broker values are retained separately."""
+    changes = {k: v for k, v in locals().items()
+               if k not in {"identity", "sets", "reviewed"} and v is not None}
+    for assignment in sets or []:
+        if "=" not in assignment:
+            raise typer.BadParameter("--set requires FIELD=VALUE")
+        key, value = assignment.split("=", 1)
+        try:
+            if key in {"quantity", "strike", "entry_price", "exit_price"}:
+                value = float(value)
+            elif key == "excluded":
+                if value.lower() not in {"true", "false"}:
+                    raise ValueError("boolean")
+                value = value.lower() == "true"
+        except ValueError:
+            raise typer.BadParameter(f"Invalid value for {key}") from None
+        changes[key] = value
+    with _database() as db:
+        try:
+            db.edit(identity, changes, reviewed=reviewed)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from None
+    typer.echo(f"Saved #{identity}; future syncs preserve edits.")
+
+
+@journal_app.command("merge")
+def merge_entries(
+    imported_id: int = typer.Argument(...), manual_id: int = typer.Argument(...),
+    yes: bool = typer.Option(False, "--yes", help="Confirm manual duplicate association"),
+):
+    """Explicitly copy manual annotations to a broker entry and archive the duplicate."""
+    if not yes:
+        if not sys.stdin.isatty():
+            raise typer.BadParameter("Review both entries first, then confirm with --yes")
+        typer.confirm("Keep broker facts, copy manual notes and archive manual duplicate?",
+                      abort=True)
+    with _database() as db:
+        db.merge_manual(imported_id, manual_id)
+    typer.echo("Manual notes preserved; duplicate archived, not deleted.")

@@ -27,6 +27,16 @@ class TestResample:
         assert len(r) >= 30
         assert all(c in r.columns for c in ["open", "high", "low", "close", "volume"])
 
+    def test_minute_start_does_not_leak_into_closed_bucket(self):
+        df = _make_1m_df(10)
+        old = resample_ohlcv(df, "5min").loc[pd.Timestamp("2024-01-02 09:35")].copy()
+        df.loc["2024-01-02 09:35", ["high", "close"]] = 9999.
+        assert resample_ohlcv(df, "5min").loc[pd.Timestamp("2024-01-02 09:35")].equals(old)
+
+    def test_partial_htf_candles_are_not_returned(self):
+        df = _make_1m_df(4)
+        assert resample_ohlcv(df, "5min").empty
+
 
 class TestHTFTrend:
     def test_returns_labels(self):
@@ -44,14 +54,14 @@ class TestHTFTrend:
     def test_uptrend_predominantly_up(self):
         df = _make_1m_df(400)
         trend = htf_trend(df, "5min")
-        later = trend.iloc[200:]
+        later = trend.iloc[250:]  # 50 complete five-minute bars for SMA warm-up
         up_frac = (later == "up").sum() / len(later)
         assert up_frac > 0.5
 
     def test_dwntrend_predminantly_down(self):
         df = _make_1m_df(400, uptrend=False)
         trend = htf_trend(df, "5min")
-        later = trend.iloc[200:]
+        later = trend.iloc[250:]
         down_frac = (later == "down").sum() / len(later)
         assert down_frac > 0.5
 
@@ -61,3 +71,11 @@ class TestHTFTrend:
         assert "htf_5m_trend" in result.columns
         assert "htf_15m_trend" in result.columns
         assert len(result) == len(df)
+
+    def test_15m_warmup_requires_more_than_490_minute_bars(self):
+        df = _make_1m_df(1200)
+        short = add_htf_columns(df.tail(490))
+        full = add_htf_columns(df).tail(490)
+        assert not short["htf_15m_ready"].any()
+        assert full["htf_15m_ready"].iloc[-1]
+        assert full["htf_15m_trend"].iloc[-1] == "up"

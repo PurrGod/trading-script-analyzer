@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Swing Positioning</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  /* Standalone page: let it scroll (style.css body is the pane engine's fixed view). */
+  html, body { height: auto; min-height: 100%; }
+  body { overflow: auto; }
+  main#swing-main { flex: 1 1 auto; padding: 10px 14px 18px; display: flex; flex-direction: column; gap: 10px; }
+  .card, .chart-card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 4px;
+    padding: 6px 10px 8px;
+  }
+  .row-title { display: flex; align-items: baseline; gap: 10px; color: var(--white);
+               font-weight: bold; padding: 2px 0 4px; }
+  .row-title .dim { font-weight: normal; }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 3px; }
+  .chip {
+    display: flex; flex-direction: column; align-items: center; line-height: 1.25;
+    padding: 3px 8px; min-width: 62px; background: #252525; border: 1px solid var(--line);
+    border-radius: 4px; color: var(--fg);
+  }
+  .chip:hover { background: #303030; }
+  .chip.active { background: #333; color: var(--white); border-color: var(--cyan); }
+  .chip .dte { font-size: 10px; color: var(--dim); }
+  .chip .gex { font-size: 10px; font-variant-numeric: tabular-nums; }
+  .chip .gex.up { color: var(--green); }
+  .chip .gex.down { color: var(--red); }
+  .tiles { display: flex; flex-wrap: wrap; gap: 8px; }
+  .tile { flex: 1 1 140px; background: var(--panel); border: 1px solid var(--line);
+          border-radius: 4px; padding: 6px 10px; min-width: 130px; }
+  .tile .k { color: var(--dim); font-size: 11px; }
+  .tile .v { font-size: 16px; font-weight: bold; margin-top: 2px; white-space: nowrap; }
+  .tile .v.up { color: var(--green); }
+  .tile .v.down { color: var(--red); }
+  .tile .s { color: var(--dim); font-size: 10px; margin-top: 1px; }
+  .charts { display: flex; gap: 10px; flex-wrap: wrap; }
+  .chart-card { flex: 1 1 420px; min-width: 300px; }
+  .chart-wrap { height: 310px; }
+  .chart-wrap svg { width: 100%; height: 100%; display: block; }
+  .legend { display: flex; gap: 12px; font-size: 11px; color: var(--dim); padding: 1px 0 3px; }
+  .legend span::before {
+    content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 4px;
+    vertical-align: middle; border-radius: 2px;
+  }
+  .lg-call::before { background: var(--green); }
+  .lg-put::before { background: var(--red); }
+  .lg-spot::before { background: var(--yellow); }
+  #expiry-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  #expiry-table th { color: var(--dim); text-align: right; font-weight: normal;
+                     border-bottom: 1px solid var(--line); padding: 3px 5px; white-space: nowrap; }
+  #expiry-table th:first-child, #expiry-table td:first-child { text-align: left; }
+  #expiry-table td { text-align: right; padding: 3px 5px; border-bottom: 1px solid #262626;
+                     font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #expiry-table tr:hover td { background: #2a2a2a; }
+  #expiry-table td.up { color: var(--green); }
+  #expiry-table td.down { color: var(--red); }
+  #tip {
+    position: fixed; z-index: 100; pointer-events: none; background: #111; color: var(--fg);
+    border: 1px solid var(--line); border-radius: 4px; padding: 4px 7px; font-size: 11px;
+    line-height: 1.45; white-space: nowrap; box-shadow: 0 4px 12px #000a;
+  }
+  .empty { color: var(--dim); padding: 12px 2px; }
+  select, button { font-family: inherit; }
+  #symbol-select { font-size: var(--fs); padding: 1px 4px; }
+</style>
+</head>
+<body>
+<header id="header">
+  <span class="pt-strong">SWING POSITIONING</span>
+  <select id="symbol-select" title="ticker"></select>
+  <span id="spot" class="dim"></span>
+  <span id="asof" class="dim small"></span>
+  <span class="spacer"></span>
+  <span class="iv-group" id="range-group" title="strike window">
+    <button class="iv active" data-range="near">Near</button>
+    <button class="iv" data-range="all">All</button>
+  </span>
+  <span id="status" class="dim small"></span>
+  <button id="refresh-btn" title="reload expiries + positioning now">refresh</button>
+</header>
+
+<main id="swing-main">
+  <section class="card" id="expiry-card">
+    <div class="row-title">
+      <span>EXPIRIES</span>
+      <span class="dim small">click chips to include / exclude — gamma $ shown per expiry</span>
+      <span class="spacer"></span>
+      <span class="iv-group" id="presets">
+        <button data-preset="this_week">this week</button>
+        <button data-preset="next_week">next week</button>
+        <button data-preset="week_after">week after</button>
+        <button data-preset="all">all</button>
+        <button data-preset="clear">clear</button>
+      </span>
+    </div>
+    <div id="expiry-chips" class="chips"></div>
+  </section>
+
+  <section class="tiles" id="tiles"></section>
+
+  <section class="charts">
+    <div class="chart-card">
+      <div class="row-title">
+        <span>GAMMA EXPOSURE BY STRIKE</span>
+        <span class="dim small" id="gamma-note"></span>
+      </div>
+      <div class="legend"><span class="lg-call">Call Γ</span><span class="lg-put">Put Γ</span><span class="lg-spot">Spot</span></div>
+      <div class="chart-wrap"><svg id="gamma-svg"></svg></div>
+    </div>
+    <div class="chart-card">
+      <div class="row-title">
+        <span>DELTA EXPOSURE BY STRIKE</span>
+        <span class="dim small" id="delta-note"></span>
+      </div>
+      <div class="legend"><span class="lg-call">Call Δ</span><span class="lg-put">Put Δ</span><span class="lg-spot">Spot</span></div>
+      <div class="chart-wrap"><svg id="delta-svg"></svg></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row-title"><span>SELECTED EXPIRIES</span>
+      <span class="dim small" id="table-note"></span></div>
+    <div id="expiry-table-wrap"></div>
+  </section>
+</main>
+<div id="tip" class="hidden"></div>
+<script src="/swing.js?v=swing1"></script>
+</body>
+</html>

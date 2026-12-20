@@ -69,11 +69,21 @@ async def fetch_extended(
 
     Returns:
         DataFrame with columns [open, high, low, close, volume],
-        DatetimeIndex (UTC, timezone-naive).
+        DatetimeIndex (US/Eastern, timezone-naive).
     """
     sdate = pd.Timestamp(start).normalize()
     edate = pd.Timestamp(end).normalize() + timedelta(days=1) - timedelta(seconds=1)
     span_days = (edate - sdate).days
+
+    from src.config import settings
+
+    if settings.bars_provider == "webull":
+        from src.data.webull import get_webull
+
+        try:
+            return await asyncio.to_thread(get_webull().get_range, symbol, start, end, interval)
+        except Exception:
+            logger.warning("webull_history_fallback", symbol=symbol)
 
     # --- Local Databento data takes priority (1-min only) ---
     if interval == "1m":
@@ -165,6 +175,10 @@ async def fetch_cached(
     import hashlib
 
     key = f"{symbol}_{interval}_{start}_{end}"
+    from src.config import settings
+
+    if settings.bars_provider == "webull":
+        key = f"webull_v1_{key}"
     cache_hash = hashlib.md5(key.encode()).hexdigest()
     cache_path = Path(cache_dir) / f"{cache_hash}.parquet"
 
@@ -184,7 +198,8 @@ async def fetch_cached(
 
     df = await fetch_extended(symbol, start, end, interval)
 
-    if not df.empty:
+    if not df.empty and (settings.bars_provider != "webull"
+                         or df.attrs.get("bars_provider") == "webull"):
         os.makedirs(cache_dir, exist_ok=True)
         df.to_parquet(cache_path, index=True)
         logger.debug(
@@ -268,7 +283,7 @@ async def _download_chunked(
 
 
 def _standardize_df(df: pd.DataFrame) -> pd.DataFrame:
-    """Flatten yfinance column names and ensure timezone-naive UTC index."""
+    """Flatten yfinance columns and ensure timezone-naive Eastern index."""
     if df.empty:
         return df
 

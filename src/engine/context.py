@@ -8,8 +8,8 @@ a new DataFrame or modify in-place with new columns.
 import numpy as np
 import pandas as pd
 
+from src.engine.fast_trend import fast_trend_columns, two_min_bias_columns
 from src.engine.timeframe import add_htf_columns
-
 
 # ---------------------------------------------------------------------------
 # Session buckets
@@ -194,9 +194,14 @@ def add_all_context(df: pd.DataFrame, tz: str = "US/Eastern") -> pd.DataFrame:
     Returns:
         DataFrame enriched with all context columns.
     """
+    attrs = dict(df.attrs)
     df = add_session_bucket(df, tz=tz)
     df = add_vwap(df)
     df = add_prior_day_levels(df)
     df = add_proximity_columns(df)
     df = add_htf_columns(df)
+    df = fast_trend_columns(df)
+    df = two_min_bias_columns(df)
+    # Joins against derived frames can clear attrs; retain source provenance.
+    df.attrs = attrs
     return df

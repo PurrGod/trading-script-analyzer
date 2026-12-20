@@ -21,6 +21,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+from zoneinfo import ZoneInfo
+
+_ET = ZoneInfo("America/New_York")
 
 # ---------------------------------------------------------------------------
 # Schema
@@ -193,9 +196,9 @@ def append_trade(trade: Trade, file: Optional[str] = None) -> Trade:
 
     existing = load_trades(file)
     trade.id = len(existing) + 1
-    trade.timestamp = datetime.now().isoformat(timespec="seconds")
+    trade.timestamp = datetime.now(_ET).isoformat(timespec="seconds")
     if not trade.date:
-        trade.date = datetime.now().strftime("%Y-%m-%d")
+        trade.date = datetime.now(_ET).strftime("%Y-%m-%d")
     if not trade.session:
         trade.session = session_for(trade.entry_time)
     trade.compute_pnl()

@@ -25,6 +25,19 @@ class SignalType(str, Enum):
     PUT_BREAKOUT = "PUT_BREAKOUT"
     """Momentum breakout put: squeeze release to the downside."""
 
+    CALL_BREAKOUT_CONFIRMED = "CALL_BREAKOUT_CONFIRMED"
+    """Upside range break with confirmation: price closed beyond the prior
+    range high for N consecutive bars (the false-breakout filter)."""
+
+    PUT_BREAKOUT_CONFIRMED = "PUT_BREAKOUT_CONFIRMED"
+    """Downside range break with confirmation: price closed beyond the prior
+    range low for N consecutive bars."""
+
+    CALL_PRICE_BREAKOUT = "CALL_PRICE_BREAKOUT"
+    PUT_PRICE_BREAKOUT = "PUT_PRICE_BREAKOUT"
+    CALL_PULLBACK_CONTINUATION = "CALL_PULLBACK_CONTINUATION"
+    PUT_PULLBACK_CONTINUATION = "PUT_PULLBACK_CONTINUATION"
+
 
 @dataclass(frozen=True, slots=True)
 class Signal:

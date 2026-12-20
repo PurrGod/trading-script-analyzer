@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GEX Sections</title>
+<link rel="stylesheet" href="/style.css?v=ctx70">
+<style>
+  html, body { margin: 0; height: 100%; background: #0f0f0f; color: #e6e6e6; overflow: hidden; }
+  #secbar {
+    display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center;
+    padding: 2px 8px; border-bottom: 1px solid #333;
+    font-size: calc(var(--fs, 13px)); white-space: nowrap;
+  }
+  #secbar b { color: var(--cyan, #56b6c2); }
+  #secbar label { display: inline-flex; align-items: center; gap: 3px; color: #8a8a8a; }
+  #secwrap { display: flex; height: calc(100% - 26px); }
+  .sec { flex: 1 1 0; min-width: 0; position: relative; border-right: 1px solid #333; }
+  .sec:last-child { border-right: 0; }
+  .sec.hidden { display: none; }
+  .sec iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #0f0f0f; }
+  .sec .sec-tag { position: absolute; z-index: 5; top: 1px; left: 6px; color: #8a8a8a;
+                  font-size: 10px; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="secbar">
+  <b>GEX SECTIONS</b>
+  <label><input type="checkbox" id="useThird" checked> 3rd</label>
+  <select id="third"></select>
+  <label><input type="checkbox" id="showChart" checked> chart</label>
+  <span style="flex:1"></span>
+  <span id="sec-note" class="dim small"></span>
+</div>
+<div id="secwrap">
+  <div class="sec" id="secA"><span class="sec-tag" id="tagA"></span><iframe id="f1"></iframe></div>
+  <div class="sec" id="secB"><span class="sec-tag" id="tagB"></span><iframe id="f2"></iframe></div>
+  <div class="sec" id="secC"><span class="sec-tag" id="tagC"></span><iframe id="f3"></iframe></div>
+</div>
+<script>
+// Three GEX sections in ONE window against ONE dashboard server. Column count,
+// the third symbol and whether the chart is shown are all adjustable here and
+// remembered (localStorage; the server port is stable per symbol).
+const Q = new URLSearchParams(location.search);
+const SYMS = (Q.get("symbols") || "SPX,QQQ").split(",").map(s => s.trim().toUpperCase()).filter(Boolean);
+const A = SYMS[0] || "SPX", B = SYMS[1] || "QQQ";
+// The vendor's streamable/GEX-capable set (AMD/MU are NOT here — no vendor feed).
+const OPTIONS = (Q.get("options") ||
+  "SPX,QQQ,NDX,SPY,NVDA,TSLA,AAPL,MSFT,AMZN,GOOGL,META")
+  .split(",").map(s => s.trim().toUpperCase()).filter(Boolean);
+const KEY = "sections.opts.v1";
+// The window origin includes the port, so the launcher stepping to the next free
+// port used to hand this page an empty store. Mirror the options to the server
+// per symbol (same store the context window uses).
+let _srvPrefs = {};
+try {
+  const x = new XMLHttpRequest();
+  x.open("GET", `/api/prefs?symbol=${A}`, false);   // local server, ~2 ms
+  x.send(null);
+  if (x.status === 200) _srvPrefs = (JSON.parse(x.responseText) || {}).prefs || {};
+} catch (e) { /* localStorage only */ }
+const saved = (() => {
+  try {
+    const local = localStorage.getItem(KEY);
+    if (local != null) return JSON.parse(local) || {};
+  } catch (e) { /* ignore */ }
+  return (_srvPrefs && _srvPrefs[KEY]) || {};
+})();
+let want = (Q.get("third") || saved.thirdSym || OPTIONS.find(s => !SYMS.includes(s)) || "NVDA").toUpperCase();
+const opts = {
+  third: saved.third !== undefined ? !!saved.third : true,
+  chart: saved.chart !== undefined ? !!saved.chart : true,
+};
+function saveOpts() {
+  const value = { ...opts, thirdSym: want };
+  try { localStorage.setItem(KEY, JSON.stringify(value)); } catch (e) { /* ignore */ }
+  _srvPrefs = { ...(_srvPrefs || {}), [KEY]: value };
+  try {
+    fetch("/api/prefs", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ symbol: A, prefs: _srvPrefs }),
+    }).catch(() => { /* local copy already holds it */ });
+  } catch (e) { /* ignore */ }
+}
+
+function only() {
+  // SYMBOL LEVELS and LEVEL ALERTS belong to a single-ticker section too: they
+  // were missing from the section panel list entirely, which is why they looked
+  // "inactive" there.
+  const base = "ladder-panel,gex-panel,sec-flow2,sec-symstate,sec-alerts";
+  return opts.chart ? `chart-panel,${base}` : base;
+}
+const frameUrl = sym => sym
+  ? `/?symbol=${encodeURIComponent(sym)}&only=${encodeURIComponent(only())}`
+  : "about:blank";
+
+const sel = document.getElementById("third");
+sel.innerHTML = OPTIONS.map(s => `<option value="${s}">${s}</option>`).join("");
+if (!OPTIONS.includes(want)) sel.insertAdjacentHTML("afterbegin", `<option value="${want}">${want}</option>`);
+sel.value = want;
+
+const el = id => document.getElementById(id);
+// Reloading an iframe flashed white / showed a half-drawn page. Fade it out for
+// the reload and back in on `load`.
+const loaded = { f1: false, f2: false, f3: false };
+["f1", "f2", "f3"].forEach(id => el(id).addEventListener("load", () => {
+  const src = el(id).getAttribute("src") || "";
+  el(id).style.opacity = "1";
+  // A parked about:blank frame must NOT count as loaded, or re-enabling the
+  // third column thinks it still has content and leaves it blank.
+  loaded[id] = !src.includes("about:blank");
+}));
+function setFrame(id, sym) {
+  const f = el(id);
+  if (f.src === frameUrl(sym)) return;       // no needless reload
+  f.style.opacity = "0";
+  loaded[id] = false;
+  f.src = frameUrl(sym);                     // sym=null => about:blank
+}
+
+function apply({ reload = false } = {}) {
+  el("useThird").checked = opts.third;
+  el("showChart").checked = opts.chart;
+  el("secC").classList.toggle("hidden", !opts.third);
+  if (reload) { setFrame("f1", A); setFrame("f2", B); }
+  if (opts.third) {
+    // ALWAYS (re)load the third when it is showing: a chart/scope change must
+    // apply to it too, or the three columns disagree on which panels they show.
+    if (reload || !loaded.f3) setFrame("f3", want);
+  } else if (loaded.f3) {
+    setFrame("f3", null);                    // park it: stop the hidden poller
+  }
+  el("tagA").textContent = A; el("tagB").textContent = B; el("tagC").textContent = opts.third ? want : "";
+  el("sec-note").textContent =
+    `one server · ${A} + ${B}` + (opts.third ? ` + ${want}` : "") +
+    (opts.chart ? "" : " · chart hidden");
+}
+
+el("third").onchange = () => { want = sel.value.toUpperCase(); saveOpts(); if (opts.third) setFrame("f3", want); apply(); };
+el("useThird").onchange = () => { opts.third = el("useThird").checked; saveOpts(); apply(); };
+el("showChart").onchange = () => { opts.chart = el("showChart").checked; saveOpts(); apply({ reload: true }); };
+
+apply({ reload: true });
+window.__secOpts = opts;                       // debug hook
+</script>
+</body>
+</html>

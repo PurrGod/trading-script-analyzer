@@ -7,7 +7,6 @@ Usage:
 """
 
 import asyncio
-import os
 
 import typer
 import uvicorn
@@ -109,7 +108,7 @@ def backtest(
                            f"WR={wr:.1f}%")
 
         # MFE/MAE
-        typer.echo(f"\n  —— MFE/MAE (ATR multiples) ——")
+        typer.echo("\n  —— MFE/MAE (ATR multiples) ——")
         typer.echo(f"  Avg MFE: {result['avg_mfe_atr']:.2f}  |  Avg MAE: {result['avg_mae_atr']:.2f}")
         mfe_dist = result.get("mfe_distribution", {})
         if mfe_dist:
@@ -222,9 +221,10 @@ def gex(
 ):
     """Show live Gamma Exposure profile — flip level, call/put walls."""
     setup_logging()
+    import yfinance as yf
+
     from src.data.options import YFinanceChainProvider
     from src.engine.gamma import compute_gex
-    import yfinance as yf
 
     provider = YFinanceChainProvider()
     chain = provider.get_chain(symbol, expiration)
@@ -232,9 +232,13 @@ def gex(
         typer.echo("No option chain data available.")
         return
 
-    # Get actual spot price
-    import yfinance as yf2
-    spot = float(yf2.Ticker(symbol).history(period="1d")["Close"].iloc[-1])
+    # Get actual spot price (live, incl. pre/post-market)
+    from src.engine.gamma import live_spot
+
+    spot = live_spot(symbol)
+    if spot is None:
+        typer.echo("Could not determine spot price.")
+        return
     t = yf.Ticker(symbol)
     exps = t.options
     actual_expiry = expiration if expiration else (exps[0] if exps else "unknown")
@@ -253,10 +257,10 @@ def gex(
     if not profile.per_strike.empty:
         top = profile.per_strike.nlargest(3, "net_gex")
         bottom = profile.per_strike.nsmallest(3, "net_gex")
-        typer.echo(f"\n  Top 3 GEX strikes:")
+        typer.echo("\n  Top 3 GEX strikes:")
         for _, r in top.iterrows():
             typer.echo(f"    ${r['strike']:,.0f}  {r['net_gex']:+.4f} bn$")
-        typer.echo(f"  Bottom 3 GEX strikes:")
+        typer.echo("  Bottom 3 GEX strikes:")
         for _, r in bottom.iterrows():
             typer.echo(f"    ${r['strike']:,.0f}  {r['net_gex']:+.4f} bn$")
     typer.echo(f"{'='*45}\n")
@@ -290,20 +294,64 @@ def serve(
 @app.command()
 def watch(
     symbol: str = typer.Option("SPY", help="Ticker symbol"),
+    symbols: str = typer.Option("", "--symbols",
+                                help="Comma list: ONE process, ONE multi socket, a feed per symbol"),
     poll: int = typer.Option(15, help="Seconds between refreshes"),
-    replay: bool = typer.Option(False, help="Print the whole day at once instead of live"),
+    replay: bool = typer.Option(False, help="Print a whole session at once instead of live"),
+    date: str = typer.Option(None, "--date", "-d", help="Replay a past session (YYYY-MM-DD). Uses local history; rolls back to the prior session if the date has no bars."),
+    tui: bool = typer.Option(False, "--tui", help="Retro-style in-place terminal dashboard (like the GEX dashboard)"),
+    window: bool = typer.Option(False, "--window", help="Spawn a dedicated terminal window for the watch feed"),
 ):
     """Live signal feed — shows signals firing with detail and reasoning.
 
     Example:
-        python -m src.runner.main watch              # live
-        python -m src.runner.main watch --replay     # whole day at once
+        python -m src.runner.main watch                          # scrolling feed
+        python -m src.runner.main watch --tui                    # in-place dashboard
+        python -m src.runner.main watch --tui --window           # dashboard in its own window
+        python -m src.runner.main watch --replay                 # latest session at once
+        python -m src.runner.main watch --replay --date 2026-10-05  # a specific past day
     """
     import asyncio
+
+    if symbols:
+        from src.runner.watch import watch_multi
+
+        try:
+            asyncio.run(watch_multi(symbols.split(","), poll=poll, tui=tui))
+        except KeyboardInterrupt:
+            typer.echo("\nStopped.")
+        return
+
     from src.runner.watch import watch as _watch
 
     try:
-        asyncio.run(_watch(symbol=symbol, poll=poll, replay=replay))
+        asyncio.run(_watch(symbol=symbol, poll=poll, replay=replay, replay_date=date, tui=tui, window=window))
+    except KeyboardInterrupt:
+        typer.echo("\nStopped.")
+
+
+@app.command("gexpub")
+def gexpub(
+    symbols: str = typer.Option("QQQ,SPY,NVDA", "--symbols", "-s",
+                                help="Comma-separated tickers (one vendor socket each; capped at 3)"),
+    interval: float = typer.Option(1.0, help="Seconds between live-file relays"),
+):
+    """Publish GEX for several tickers from ONE process (no signal feed).
+
+    One REST poll + one websocket per ticker, inside a single process so the
+    vendor's per-key stream limit is respected instead of several `watch`
+    processes fighting over it. Writes the same `gex_live` / archive / weekly
+    files `watch` does, so the context windows and `gexwin` read them unchanged.
+
+    Example:
+        python -m src.runner.main gexpub --symbols QQQ,SPY,NVDA
+    """
+    import asyncio
+
+    from src.runner.gexpub import parse_symbols, publish
+
+    try:
+        asyncio.run(publish(parse_symbols(symbols), interval=interval))
     except KeyboardInterrupt:
         typer.echo("\nStopped.")
 
@@ -312,19 +360,21 @@ def watch(
 def brief(
     symbol: str = typer.Option("SPY", help="Ticker symbol"),
     ai: bool = typer.Option(True, "--ai/--no-ai", help="Use Gemini for the economy summary (needs GEMINI_API_KEY)"),
+    save: bool = typer.Option(True, "--save/--no-save", help="Save the brief to data/briefs/ (state JSON + markdown journal)"),
+    premarket: bool = typer.Option(True, "--premarket/--no-premarket", help="Include the extended-hours gapper scan"),
 ):
-    """Pre-market brief — market context, economic calendar, headlines, and an
-    AI summary of the economy.
+    """Pre-market brief: context, calendar, headlines, gapper scan, AI read.
 
     Sets the day's character (risk-on/off, trend bias, event risk).
     Context only — entries still come from price signals.
 
     Example:
         python -m src.runner.main brief
+        python -m src.runner.main brief --no-ai --no-save
     """
     from src.runner.brief import print_brief
 
-    print_brief(symbol=symbol, ai=ai)
+    print_brief(symbol=symbol, ai=ai, save=save, premarket=premarket)
 
 
 @app.command()
@@ -344,12 +394,562 @@ def orb(
         python -m src.runner.main orb --replay     # today's setup
     """
     import asyncio
+
     from src.runner.orb import orb_watch
 
     try:
         asyncio.run(orb_watch(symbol=symbol, or_minutes=or_minutes, poll=poll, replay=replay))
     except KeyboardInterrupt:
         typer.echo("\nStopped.")
+
+
+# ---------------------------------------------------------------------------
+# Windows — the standalone Tkinter tools, made discoverable from the CLI.
+# The scripts stay runnable on their own; these just forward their flags.
+# ---------------------------------------------------------------------------
+@app.command("gex-window")
+def gex_window(
+    symbol: str = typer.Option("QQQ", "--symbol", "-s", help="Ticker symbol"),
+    font: int = typer.Option(12, help="Font size"),
+    span: int = typer.Option(10, help="Strike-ladder half-width in points"),
+    ai: bool = typer.Option(False, "--ai", help="Start the AI GEX read (OpenRouter)"),
+):
+    """Live GEX ladder window — walls, magnet, slope, flip.
+
+    Reads the shared state `watch` publishes; it never opens its own GEX
+    connection, so it can run alongside watch safely.
+
+    Keys: d toggles the detailed READ stats · a toggles the AI read.
+
+    Example:
+        python -m src.runner.main gex-window --symbol QQQ
+        python -m src.runner.main gex-window --symbol QQQ --font 14 --span 20
+        python -m src.runner.main gex-window --symbol QQQ --ai
+    """
+    from src.runner.tools import flags, launch
+
+    launch("gex_window", flags(symbol=symbol, font=font, span=span, ai=ai))
+
+
+@app.command("signals-window")
+def signals_window(
+    symbol: str = typer.Option("QQQ", "--symbol", "-s", help="Ticker symbol"),
+    font: int = typer.Option(11, help="Font size"),
+    source: str = typer.Option(None, help="JSONL signal log (default: data/gex_signal_audit.jsonl)"),
+    all_days: bool = typer.Option(False, "--all-days", help="Show every day in the log, not just today"),
+):
+    """Signal cards window — verdicts with the +/- factor breakdown.
+
+    Shows today's signals by default; use --all-days for full history.
+
+    Example:
+        python -m src.runner.main signals-window --symbol QQQ
+        python -m src.runner.main signals-window --all-days
+    """
+    from src.runner.tools import flags, launch
+
+    launch("signal_dashboard",
+            flags(symbol=symbol, font=font, source=source, all_days=all_days))
+
+
+@app.command("gex-weekly-window")
+def gex_weekly_window(
+    symbol: str = typer.Option("QQQ", "--symbol", "-s"),
+    cache: str = typer.Option(None, "--cache", help="Weekly SQLite cache path"),
+    font: int = typer.Option(11, "--font"),
+):
+    """Separate cached expiry GEX + session NDF window. No API connection."""
+    from src.runner.tools import flags, launch
+
+    launch("weekly_gex_window", flags(symbol=symbol.upper(), cache=cache, font=font))
+
+
+@app.command("gex-weekly-collect")
+def gex_weekly_collect(
+    symbol: str = typer.Option("QQQ", "--symbol", "-s"),
+    cache: str = typer.Option(None, "--cache"),
+    ndf_history: bool = typer.Option(True, "--ndf-history/--no-ndf-history",
+                                    help="Cache available current-week daily session NDF history"),
+):
+    """One-shot weekly cache bootstrap; continuous collection belongs to watch."""
+    import json
+
+    from src.config import settings
+    from src.data.weekly_gex_collect import collect_once
+
+    try:
+        report = asyncio.run(collect_once(symbol, settings.gexfocus_api_key,
+                                         cache=cache or settings.gexfocus_weekly_cache,
+                                         ndf_history=ndf_history))
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(1) from None
+    except Exception:
+        typer.echo("Weekly collection unavailable; cached data retained. No live scores changed.")
+        raise typer.Exit(1) from None
+    typer.echo(json.dumps(report, indent=2))
+
+
+@app.command("gex-weekly-list")
+def gex_weekly_list(
+    symbol: str = typer.Option("QQQ", "--symbol", "-s"),
+    cache: str = typer.Option(None, "--cache"),
+):
+    """List saved weeks offline; never fetch vendor data."""
+    from src.config import settings
+    from src.data.weekly_gex_store import WeeklyGexStore
+
+    store = WeeklyGexStore(cache or settings.gexfocus_weekly_cache)
+    weeks = store.weeks(symbol.upper())
+    for week in weeks:
+        typer.echo(f"Week {week} · {len(store.snapshots(symbol.upper(), week))} saved expiry maps")
+    if not weeks:
+        typer.echo("No saved weekly data. Run watch or gex-weekly-collect first.")
+
+
+@app.command("context-window")
+def context_window(
+    symbol: str = typer.Option("SPY", "--symbol", "-s", help="Ticker symbol"),
+    font: int = typer.Option(11, help="Font size"),
+    interval: int = typer.Option(20, help="Headline poll / minimum AI refresh seconds (floor 20)"),
+    ai: bool = typer.Option(False, "--ai", help="Add an OpenRouter market read"),
+    ai_interval: int = typer.Option(180, help="Seconds between AI reads (steady cadence; floor 120)"),
+):
+    """LEGACY Tkinter context window (archived fallback; primary: context-web).
+
+    Same information as the web window, rendered with Tkinter. Kept runnable
+    from vault/ — see vault/.
+
+    Example:
+        python -m src.runner.main context-window --symbol QQQ --ai
+    """
+    from src.runner.tools import VAULT, flags, launch
+
+    launch("live_context_window_tk",
+           flags(symbol=symbol, font=font, interval=interval, ai=ai,
+                 ai_interval=ai_interval), directory=VAULT)
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _stable_port(salt: str, base: int = 8800, span: int = 120) -> int:
+    """A deterministic port so the page ORIGIN stays stable across launches.
+
+    localStorage (pane sizes, panel arrangement, every per-ticker pref) is keyed
+    by origin INCLUDING the port. The old random `_free_port()` gave each launch
+    a new origin, so the store was empty on every reopen and the layout reverted
+    to default. Derive the port from the window's identity (hashlib — builtin
+    hash() is salted per process) and step forward until one is free.
+    """
+    import hashlib
+    import socket
+
+    h = int(hashlib.sha1(salt.encode()).hexdigest(), 16)
+    first = base + (h % span)
+    for i in range(40):
+        port = base + ((first - base + i) % span)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return port
+    return _free_port()
+
+
+def _system_python() -> str | None:
+    """A python that can import gi/Gtk/WebKit2 (the venv cannot)."""
+    import subprocess
+    import sys
+
+    probe = ("import gi; gi.require_version('Gtk','3.0'); "
+             "gi.require_version('WebKit2','4.1')")
+    candidates = ["/usr/bin/python3"]
+    if sys.executable not in candidates:
+        candidates.append(sys.executable)
+    for exe in candidates:
+        try:
+            ok = subprocess.run([exe, "-c", probe], capture_output=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if ok.returncode == 0:
+            return exe
+    return None
+
+
+@app.command("context-web")
+def context_web(
+    symbol: str = typer.Option("QQQ", "--symbol", "-s", help="Ticker symbol"),
+    interval: int = typer.Option(20, help="Headline poll seconds (floor 20)"),
+    ai: bool = typer.Option(True, "--ai/--no-ai", help="OpenRouter market read"),
+    ai_interval: int = typer.Option(180, help="Seconds between AI reads (steady cadence; floor 120)"),
+):
+    """Live context in a native web window (lightweight-charts, no browser).
+
+    Starts the data server in the venv, then a GTK3+WebKit2 window under the
+    SYSTEM python. Closing the window stops the server. The legacy Tk window
+    remains available as context-window.
+
+    Example:
+        python -m src.runner.main context-web --symbol QQQ
+    """
+    import os
+    import subprocess
+    import sys
+    import time
+    import urllib.error
+    import urllib.request
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    sys_python = _system_python()
+    if sys_python is None:
+        typer.echo("No python with GTK3 + WebKit2 found. "
+                   "On Fedora: sudo dnf install python3-gobject webkit2gtk4.1", err=True)
+        raise typer.Exit(1)
+
+    # Stable per-symbol port: localStorage is origin-scoped, so a random port
+    # would wipe the saved layout on every reopen.
+    port = _stable_port(f"ctx:{symbol.upper()}")
+    url = f"http://127.0.0.1:{port}"
+    env = {**os.environ,
+           "CONTEXT_WEB_SYMBOL": symbol.upper(),
+           "CONTEXT_WEB_INTERVAL": str(interval),
+           "CONTEXT_WEB_AI_INTERVAL": str(ai_interval),
+           "CONTEXT_WEB_AI": "1" if ai else "0"}
+    # The data server's output goes to a log file: structlog and library debug
+    # lines would otherwise print into this terminal. Check the log for errors.
+    log_path = Path("/tmp/scalpmaster_context_web.log")
+    log_file = open(log_path, "w")
+    server = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "src.web.dashboard:app",
+         "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
+        cwd=root, env=env, stdout=log_file, stderr=subprocess.STDOUT)
+    try:
+        deadline = time.monotonic() + 30
+        healthy = False
+        while time.monotonic() < deadline:
+            if server.poll() is not None:
+                typer.echo(f"Data server exited early (code {server.returncode}).", err=True)
+                raise typer.Exit(1)
+            try:
+                with urllib.request.urlopen(f"{url}/api/health", timeout=1) as r:
+                    if r.status == 200:
+                        healthy = True
+                        break
+            except (urllib.error.URLError, OSError):
+                time.sleep(0.25)
+        if not healthy:
+            typer.echo("Data server did not become healthy within 30s.", err=True)
+            raise typer.Exit(1)
+        typer.echo(f"  data server log: {log_path}")
+
+        window = subprocess.Popen(
+            [sys_python, str(root / "scripts" / "context_web_window.py"),
+             "--url", f"{url}/?symbol={symbol.upper()}",
+             "--title", f"Live Context · {symbol.upper()}"])
+        try:
+            window.wait()
+        except KeyboardInterrupt:
+            window.terminate()
+    finally:
+        server.terminate()
+        try:
+            server.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            server.kill()
+        log_file.close()
+
+
+
+@app.command("context-multi")
+def context_multi(
+    symbols: str = typer.Option("SPX,QQQ", "--symbols", help="Fixed sections, e.g. SPX,QQQ"),
+    third: str = typer.Option("NVDA", "--third", help="Initial third symbol (pickable in the window)"),
+):
+    """Several GEX sections (ladder + GEX + chart) in ONE window, ONE server.
+
+    The server is started for the FIRST symbol (that one is warm); the other
+    sections ask the SAME server for their symbol (/api/section), so N sections
+    no longer need N servers. Only the vendor's supported tickers can be a live
+    section (AMD/MU have no vendor GEX feed at all).
+
+    Example:
+        python -m src.runner.main context-multi --symbols SPX,QQQ --third NVDA
+    """
+    import os
+    import subprocess
+    import sys
+    import time
+    import urllib.error
+    import urllib.request
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    sys_python = _system_python()
+    if sys_python is None:
+        typer.echo("No python with GTK3 + WebKit2 found. "
+                   "On Fedora: sudo dnf install python3-gobject webkit2gtk4.1", err=True)
+        raise typer.Exit(1)
+
+    syms = [s.strip().upper() for s in symbols.split(",") if s.strip()][:3]
+    if not syms:
+        typer.echo("--symbols is empty", err=True)
+        raise typer.Exit(1)
+    first = syms[0]
+    port = _stable_port(f"ctxmulti:{first}")     # stable origin => layout sticks
+    url = f"http://127.0.0.1:{port}"
+    env = {**os.environ, "CONTEXT_WEB_SYMBOL": first, "CONTEXT_WEB_AI": "1"}
+    log_path = Path("/tmp/scalpmaster_context_multi.log")
+    log_file = open(log_path, "w")
+    server = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "src.web.dashboard:app",
+         "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
+        cwd=root, env=env, stdout=log_file, stderr=subprocess.STDOUT)
+    try:
+        deadline = time.monotonic() + 30
+        healthy = False
+        while time.monotonic() < deadline:
+            if server.poll() is not None:
+                typer.echo(f"Data server exited early (code {server.returncode}).", err=True)
+                raise typer.Exit(1)
+            try:
+                with urllib.request.urlopen(f"{url}/api/health", timeout=1) as r:
+                    if r.status == 200:
+                        healthy = True
+                        break
+            except (urllib.error.URLError, OSError):
+                time.sleep(0.25)
+        if not healthy:
+            typer.echo("Data server did not become healthy within 30s.", err=True)
+            raise typer.Exit(1)
+        typer.echo(f"  data server log: {log_path}")
+        query = f"?symbols={','.join(syms)}&third={third.upper()}"
+        window = subprocess.Popen(
+            [sys_python, str(root / "scripts" / "context_web_window.py"),
+             "--url", f"{url}/sections.html{query}",
+             "--title", f"GEX Sections · {', '.join(syms)}"])
+        try:
+            window.wait()
+        except KeyboardInterrupt:
+            window.terminate()
+    finally:
+        server.terminate()
+        try:
+            server.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            server.kill()
+        log_file.close()
+
+
+@app.command("replay-web")
+def replay_web(
+    symbol: str = typer.Option("QQQ", "--symbol", "-s", help="Ticker symbol"),
+    date: str = typer.Option(None, "--date", "-d", help="Session (YYYY-MM-DD); default newest"),
+):
+    """Study a past GEX session in the web replay window (ladder + chart + GEX).
+
+    Reuses the context window's look (lightweight-charts) but scrubs a stored
+    session instead of polling live state. Server: src.web.replay_app.
+
+    Example:
+        python -m src.runner.main replay-web --symbol QQQ --date 2026-12-04
+    """
+    import os
+    import subprocess
+    import sys
+    import time
+    import urllib.error
+    import urllib.request
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    sys_python = _system_python()
+    if sys_python is None:
+        typer.echo("No python with GTK3 + WebKit2 found. "
+                   "On Fedora: sudo dnf install python3-gobject webkit2gtk4.1", err=True)
+        raise typer.Exit(1)
+
+    port = _stable_port(f"replay:{symbol.upper()}")   # stable origin => layout sticks
+    base = f"http://127.0.0.1:{port}"
+    log_path = Path("/tmp/scalpmaster_replay_web.log")
+    log_file = open(log_path, "w")
+    server = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "src.web.replay_app:app",
+         "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
+        cwd=root, env=dict(os.environ), stdout=log_file, stderr=subprocess.STDOUT)
+    try:
+        deadline = time.monotonic() + 30
+        healthy = False
+        while time.monotonic() < deadline:
+            if server.poll() is not None:
+                typer.echo(f"Replay server exited early (code {server.returncode}).", err=True)
+                raise typer.Exit(1)
+            try:
+                with urllib.request.urlopen(f"{base}/api/health", timeout=1) as r:
+                    if r.status == 200:
+                        healthy = True
+                        break
+            except (urllib.error.URLError, OSError):
+                time.sleep(0.25)
+        if not healthy:
+            typer.echo("Replay server did not become healthy within 30s.", err=True)
+            raise typer.Exit(1)
+        typer.echo(f"  replay server log: {log_path}")
+        query = f"?replay=1&symbol={symbol.upper()}"
+        if date:
+            query += f"&date={date}"
+        window = subprocess.Popen(
+            [sys_python, str(root / "scripts" / "context_web_window.py"),
+             "--url", f"{base}/replay.html{query}",
+             "--title", f"GEX Replay · {symbol.upper()}"])
+        try:
+            window.wait()
+        except KeyboardInterrupt:
+            window.terminate()
+    finally:
+        server.terminate()
+        try:
+            server.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            server.kill()
+        log_file.close()
+
+
+@app.command("swing-web")
+def swing_web(
+    symbol: str = typer.Option("SPX", "--symbol", "-s", help="Ticker symbol"),
+):
+    """Open the Swing Positioning window (options positioning by expiry/strike).
+
+    Pick expiries (next week, the week after, later) and see gamma + delta
+    exposure by strike, walls, max gamma and expected move.  Server:
+    src.web.swing_app.
+
+    Example:
+        python -m src.runner.main swing-web --symbol SPX
+    """
+    import os
+    import subprocess
+    import sys
+    import time
+    import urllib.error
+    import urllib.request
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    sys_python = _system_python()
+    if sys_python is None:
+        typer.echo("No python with GTK3 + WebKit2 found. "
+                   "On Fedora: sudo dnf install python3-gobject webkit2gtk4.1", err=True)
+        raise typer.Exit(1)
+
+    port = _stable_port(f"swing:{symbol.upper()}")
+    base = f"http://127.0.0.1:{port}"
+    log_path = Path("/tmp/scalpmaster_swing_web.log")
+    log_file = open(log_path, "w")
+    server = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "src.web.swing_app:app",
+         "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
+        cwd=root, env=dict(os.environ), stdout=log_file, stderr=subprocess.STDOUT)
+    try:
+        deadline = time.monotonic() + 30
+        healthy = False
+        while time.monotonic() < deadline:
+            if server.poll() is not None:
+                typer.echo(f"Swing server exited early (code {server.returncode}).", err=True)
+                raise typer.Exit(1)
+            try:
+                with urllib.request.urlopen(f"{base}/api/health", timeout=1) as r:
+                    if r.status == 200:
+                        healthy = True
+                        break
+            except (urllib.error.URLError, OSError):
+                time.sleep(0.25)
+        if not healthy:
+            typer.echo("Swing server did not become healthy within 30s.", err=True)
+            raise typer.Exit(1)
+        typer.echo(f"  swing server log: {log_path}")
+        query = f"?symbol={symbol.upper()}"
+        window = subprocess.Popen(
+            [sys_python, str(root / "scripts" / "context_web_window.py"),
+             "--url", f"{base}/swing.html{query}",
+             "--title", f"Swing Positioning · {symbol.upper()}"])
+        try:
+            window.wait()
+        except KeyboardInterrupt:
+            window.terminate()
+    finally:
+        server.terminate()
+        try:
+            server.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            server.kill()
+        log_file.close()
+
+
+@app.command("replay")
+def replay(
+    symbol: str = typer.Option("QQQ", "--symbol", "-s", help="Ticker symbol"),
+    date: str = typer.Option(None, "--date", "-d", help="Session to study (YYYY-MM-DD)"),
+    span: int = typer.Option(8, help="Strike-ladder half-width in points"),
+    font: int = typer.Option(11, help="Font size"),
+    focus: float = typer.Option(None, help="Strike to chart in the history panel"),
+    baseline: str = typer.Option("fixed", help="Bar scale: fixed | session | frame"),
+    magnet_floor: float = typer.Option(1000.0, help="Min |GEX| in millions to count as a magnet"),
+    rows: int = typer.Option(0, help="Max ladder rows (0 = fill the panel)"),
+    list_sessions: bool = typer.Option(
+        False, "--list", help="Print the sessions available for replay and exit"),
+):
+    """Study a past session — step through historical GEX ladders.
+
+    Prefers `watch`'s own daily GEX archive (a full session at 5s frames) and
+    falls back to the GEXfocus history API. Scrub with the slider or arrow
+    keys; the history panel charts one strike across the whole session.
+
+    Example:
+        python -m src.runner.main replay --date 2026-10-22
+        python -m src.runner.main replay --date 2026-10-23 --focus 710
+    """
+    from src.runner.tools import flags, launch
+
+    launch("gex_replay_window",
+           flags(symbol=symbol, date=date, span=span, font=font, focus=focus,
+                 baseline=baseline, magnet_floor=magnet_floor, rows=rows,
+                 **{"list": list_sessions}))
+
+
+@app.command("dashboards")
+def dashboards(
+    symbol: str = typer.Option("QQQ", "--symbol", "-s", help="Ticker symbol"),
+    tui: bool = typer.Option(False, "--tui", help="Terminal dashboards in this window instead of new windows"),
+):
+    """Launch all four windows (watch owns the GEX connection).
+
+    Example:
+        python -m src.runner.main dashboards --symbol QQQ
+        python -m src.runner.main dashboards --symbol QQQ --tui
+    """
+    import subprocess
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "dashboards.sh"
+    if not script.exists():  # pragma: no cover
+        typer.echo(f"not found: {script}", err=True)
+        raise typer.Exit(1)
+
+    # dashboards.sh takes the symbol POSITIONALLY (and an optional --tui),
+    # not as --symbol; passing the flag made argparse-style failures.
+    argv = ["bash", str(script), symbol]
+    if tui:
+        argv.append("--tui")
+    raise typer.Exit(subprocess.call(argv))
 
 
 if __name__ == "__main__":

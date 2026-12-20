@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Live Context</title>
+<link rel="stylesheet" href="/style.css?v=ctx70">
+</head>
+<body>
+<header id="header">
+  <span id="hdr-title">LIVE CONTEXT</span>
+  <span id="hdr-clock" class="dim"></span>
+  <span id="hdr-state" class="dim"></span>
+  <span id="hdr-model" class="dim"></span>
+  <span class="spacer"></span>
+  <button id="panels-btn" title="show / hide / arrange panels">▦ panels</button>
+  <div id="panels-menu" class="panels-menu hidden"></div>
+</header>
+
+<main id="layout" data-axis="y">
+  <!-- MACRO · FLOW · CALENDAR -->
+  <section class="pane panel col" id="sec-top" data-min="90">
+    <div class="top-row grow">
+      <div class="top-col top-macro">
+        <div class="panel-title">MACRO</div>
+        <div id="macro" class="macro-cells"></div>
+      </div>
+      <div class="top-col top-flow">
+        <div class="panel-title">FLOW</div>
+        <div id="flow" class="flow-cells"></div>
+        <div id="rotation" class="dim small"></div>
+      </div>
+      <div class="top-col top-cal grow">
+        <div class="panel-title">CALENDAR
+          <button id="cal-collapse" class="cal-nav" title="collapse / expand the calendar">▾</button>
+          <button id="cal-prev" class="cal-nav" title="shift back one market day">◀</button>
+          <span id="cal-week" class="dim small"></span>
+          <button id="cal-next" class="cal-nav" title="shift forward one market day">▶</button>
+          <button id="cal-now" class="cal-nav" title="back to today">now</button>
+          <span id="cal-note" class="dim small"></span></div>
+        <div id="calendar" class="scroll grow"></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="split" data-axis="y"></div>
+
+  <!-- HEADLINES | READ -->
+  <section class="pane row" id="sec-mid" data-axis="x" data-min="112">
+    <div class="pane panel col" id="headlines-panel" data-min="220">
+      <div class="panel-title">HEADLINES · model-ranked <span id="hl-coverage" class="dim small"></span></div>
+      <div id="headlines" class="scroll grow"></div>
+    </div>
+    <div class="split" data-axis="x"></div>
+    <div class="pane panel col" id="read-panel" data-min="220">
+      <div class="panel-title">READ
+        <button id="read-prev" title="previous read">◀</button>
+        <button id="read-next" title="next read">▶</button>
+        <button id="read-live">LIVE</button>
+        <span id="read-pos" class="dim small"></span>
+      </div>
+      <div id="read-text" class="scroll grow"></div>
+      <div id="read-picker">
+        <span class="dim small">at/before ET</span>
+        <button id="day-prev">◀</button>
+        <span id="read-day" class="small"></span>
+        <button id="day-next">▶</button>
+        <select id="read-hour"></select><span>:</span><select id="read-min"></select>
+        <button id="read-go">GO</button>
+        <span class="spacer"></span>
+        <span id="read-count" class="dim small"></span>
+      </div>
+    </div>
+  </section>
+
+  <div class="split" data-axis="y"></div>
+
+  <!-- MOVES ↔ NEWS -->
+  <section class="pane panel col" id="sec-moves" data-min="52">
+    <div class="panel-title"><span class="pt-help">MOVES ↔ NEWS · timing coincidence, not causation</span></div>
+    <div id="moves" class="scroll grow"></div>
+  </section>
+
+  <div class="split" data-axis="y"></div>
+
+  <!-- WATCHLIST -->
+  <section class="pane panel col" id="sec-watch" data-min="60">
+    <div class="panel-title">WATCHLIST <span id="watch-note" class="dim small"></span>
+      <span class="dim small">company headline is the trigger · move is confirmation, not a signal</span></div>
+    <div id="watchlist" class="scroll grow"></div>
+  </section>
+
+  <div class="split" data-axis="y"></div>
+
+  <!-- GEX STRIKE LADDER (horizontal) | GEX info -->
+  <section class="pane row" id="sec-ladder" data-axis="x" data-min="200">
+    <div class="pane panel col" id="ladder-panel" data-min="440">
+      <div class="panel-title pt-nowrap">
+        <span class="pt-strong">GEX STRIKE LADDER</span>
+        <span id="ladder-when" class="dim small"></span>
+        <span class="pt-help dim small">purple +GEX / blue −GEX ≠ buy/sell</span>
+        <span class="spacer"></span>
+        <span class="iv-group" id="scope-group" title="strike ladder scope: aggregate or expiry selection (multi-expiry combos: ⚙ → scope)"></span>
+        <span class="iv-group" id="greek-group">
+          <button class="gk active" data-gk="gex">GEX</button>
+          <button class="gk" data-gk="dex">DEX</button>
+          <button class="gk" data-gk="vanna">VANNA</button>
+          <button class="gk" data-gk="charm">CHARM</button>
+        </span>
+        <span id="ladder-scope-tag" class="dim small"></span>
+      </div>
+      <div class="chart-wrap grow"><svg id="ladder-svg"></svg></div>
+      <div id="ladder-read" class="ladder-read"></div>
+      <div id="ladder-slider" class="ladder-slider">
+        <button id="ls-gear" class="ls-gear" title="strike-ladder settings">⚙</button>
+        <input id="ls-range" type="range" min="0" max="0" value="0" step="1"
+               title="drag or use ← → after clicking, to scrub the session">
+        <button id="ls-center" title="center on spot (drag the ladder to pan)">⌖</button>
+        <button id="ls-prev" title="previous frame">◀</button>
+        <button id="ls-next" title="next frame">▶</button>
+        <button id="ls-live">LIVE</button>
+        <span id="ls-pos" class="dim small"></span>
+      </div>
+      <div id="ls-settings" class="ls-settings hidden">
+        <div class="ls-row"><span class="ls-k">overlay</span><span id="set-overlay"></span></div>
+        <div class="ls-row"><span class="ls-k">scope</span><span id="set-scope"></span></div>
+        <div class="ls-row"><span class="ls-k">bars</span><span id="set-split"></span></div>
+        <div class="ls-row"><span class="ls-k">sep</span><span id="set-sep"></span></div>
+        <div class="ls-row"><span class="ls-k">range</span><span id="set-range"></span></div>
+      </div>
+    </div>
+    <div class="split" data-axis="x"></div>
+    <div class="pane panel col" id="gex-panel" data-min="300">
+      <div class="panel-title">GEX <span class="stale-tag hidden" id="gex-stale">STALE</span>
+        <span class="spacer"></span>
+        <span id="gex-backfill-status" class="dim small"></span>
+        <button id="gex-backfill" class="cal-nav" title="Backfill the AGGREGATE ladder + NDF/premiums for the last 3 sessions (stale frames dropped, live 5s rows kept). The 0DTE/week expiry matrix has no vendor history endpoint, so it cannot be backfilled.">⤓ backfill</button>
+      </div>
+      <div id="gex-summary" class="gex-summary"></div>
+      <div id="gex-levels" class="gex-levels"></div>
+      <div id="gex-read" class="gex-read scroll grow"></div>
+    </div>
+  </section>
+
+  <div class="split" data-axis="y"></div>
+
+  <!-- CHART (underlying) | OPTION CONTRACT (Webull OPRA) -->
+  <section class="pane row" id="sec-chart" data-axis="x" data-min="320" data-panel="chart" data-label="chart">
+    <div class="pane panel col" id="chart-panel" data-min="420">
+      <div class="panel-title">
+        <span>CHART</span>
+        <span id="chart-session" class="dim small"></span>
+        <span id="chart-fep" class="dim small"></span>
+        <span class="spacer"></span>
+        <span class="iv-group">
+          <button class="iv" data-iv="1m">1m</button>
+          <button class="iv" data-iv="5m">5m</button>
+        </span>
+        <span id="chart-note" class="dim small"></span>
+        <button id="chart-sync" title="sync chart replay to the GEX strike-ladder scrubber">⇄ sync</button>
+      </div>
+      <div class="chart-wrap grow">
+        <div id="chart"></div><div id="chart-labels" class="chart-labels"></div>
+        <div id="chart-legend" class="chart-legend"></div>
+      </div>
+      <div id="chart-slider" class="ladder-slider">
+        <input id="cs-range" type="range" min="0" max="0" value="0" step="1"
+               title="scrub the chart through the session">
+        <button id="cs-live">LIVE</button>
+        <span id="cs-when" class="dim small">live</span>
+      </div>
+    </div>
+    <div class="split" data-axis="x"></div>
+    <div class="pane panel col" id="optchart-panel" data-min="320">
+      <div class="panel-title">
+        <span class="pt-strong">OPTION CONTRACT</span>
+        <span id="optc-title" class="dim small">—</span>
+        <span class="spacer"></span>
+        <span class="iv-group">
+          <button class="oiv" data-oiv="1m">1m</button>
+          <button class="oiv" data-oiv="5m">5m</button>
+        </span>
+        <span id="optc-note" class="dim small"></span>
+      </div>
+      <div class="chart-wrap grow">
+        <div id="optc-chart"></div>
+        <div id="optc-legend" class="chart-legend"></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="split" data-axis="y"></div>
+
+  <!-- FLOW: 0DTE call/put net premium + NDF vs price + confirmation banner -->
+  <section class="pane panel col" id="sec-flow2" data-min="160" data-panel="flow2" data-label="FLOW · NDF/premium">
+    <div class="panel-title pt-nowrap">
+      <span class="pt-strong" title="Left column = NDF (delta-weighted flow). Right column = raw premium flow: dealers are SHORT the side customers are net buying (short gamma) and must trade WITH the move; side customers are net selling leaves dealers long gamma (dampening). Read the labels against structure, not as entry triggers.">FLOW · NDF vs PRICE &amp; 0DTE PREMIUM</span>
+      <span id="flow2-diverge" class="dim small"></span>
+      <span class="spacer"></span>
+      <span class="iv-group" id="flow2-mode-grp">
+        <button class="iv active" data-fm="ndf" title="Price + NDF + 0DTE premiums">NDF</button>
+        <button class="iv" data-fm="prem" title="Price + 0DTE Call/Put Net Premium (own scale)">0DTE Prem</button>
+        <button class="iv" data-fm="allprem" title="Price + All-Expiry Call/Put Net Premium (own scale)">All Prem</button>
+      </span>
+      <span id="flow2-when" class="dim small"></span>
+      <select id="flow2-win" title="which divergence window is highlighted">
+        <option value="1">1m</option>
+        <option value="5" selected>5m</option>
+        <option value="10">10m</option>
+        <option value="20">20m</option>
+        <option value="30">30m</option>
+      </select>
+    </div>
+    <div id="flow2-banner" class="flow2-banner"></div>
+    <div class="flow-body grow">
+      <div class="chart-wrap grow"><svg id="flow2-svg"></svg></div>
+      <div id="flow2-read" class="flow-read scroll"></div>
+    </div>
+  </section>
+</main>
+
+<!-- Panels hidden by the layout engine live here so their charts/state survive -->
+<div id="panel-stash" class="hidden">
+  <!-- LEVEL ALERTS: the level scanner (`scanner`, :8765). Off by default: ▦ panels to show it,
+       or ⇱ to detach it into its own window. -->
+  <section class="pane panel col" id="sec-alerts" data-min="150" data-panel="alerts" data-label="level alerts">
+    <div class="panel-title">LEVEL ALERTS <span id="alerts-status" class="dim small"></span>
+      <span class="spacer"></span>
+      <button id="alerts-scope" class="cal-nav" title="show every ticker or only the context symbol">all</button></div>
+    <div id="alerts-body" class="alr scroll grow"></div>
+  </section>
+  <!-- SYMBOL LEVELS: this window's symbol only — approaching / retesting / fired
+       at a level (from `scanner`). Off by default: ▦ panels to show it, ⇱ detach. -->
+  <section class="pane panel col" id="sec-symstate" data-min="150" data-panel="symstate" data-label="symbol levels">
+    <div class="panel-title">SYMBOL LEVELS <span id="symstate-status" class="dim small"></span>
+      <span class="spacer"></span><span id="symstate-sym" class="dim small"></span></div>
+    <div id="symstate-body" class="alr scroll grow"></div>
+  </section>
+  <!-- ENTRY CARD: written BEFORE the order — trigger, invalidation, target, exit
+       rule, size. Saved to data/entry_cards/<date>.jsonl and, when
+       GEXFOCUS_JOURNAL_URL is set, forwarded to the vendor journal.
+       Off by default: ▦ panels to show it, ⇱ detach. -->
+  <section class="pane panel col" id="sec-entry" data-min="180" data-panel="entry" data-label="entry card">
+    <div class="panel-title">ENTRY CARD <span id="entry-status" class="dim small"></span>
+      <span class="spacer"></span><span id="entry-sym" class="dim small"></span></div>
+    <div class="entry-form">
+      <div class="entry-row">
+        <span class="iv-group" id="entry-side-grp">
+          <button class="iv" data-es="CALL">CALL</button>
+          <button class="iv" data-es="PUT">PUT</button>
+        </span>
+        <input id="entry-setup" class="entry-in" placeholder="setup (break/retest/reclaim)" />
+      </div>
+      <div class="entry-row">
+        <label class="entry-lab">trigger<input id="entry-trigger" class="entry-in num" /></label>
+        <label class="entry-lab">invalid<input id="entry-inval" class="entry-in num" /></label>
+        <label class="entry-lab">target<input id="entry-target1" class="entry-in num" /></label>
+      </div>
+      <div class="entry-row">
+        <label class="entry-lab">contract<input id="entry-contract" class="entry-in" placeholder="SPXW 0DTE C 6980" /></label>
+        <label class="entry-lab">size<input id="entry-size" class="entry-in num" /></label>
+        <label class="entry-lab">risk $<input id="entry-riskusd" class="entry-in num" /></label>
+      </div>
+      <div class="entry-row">
+        <input id="entry-exit" class="entry-in wide" placeholder="exit rule (e.g. close on loss of 6975, trail at 2R)" />
+      </div>
+      <div class="entry-row"><span id="entry-math" class="dim small"></span>
+        <span class="spacer"></span>
+        <button id="entry-save" class="cal-nav">save</button>
+        <button id="entry-send" class="cal-nav">save + send</button>
+      </div>
+    </div>
+    <div id="entry-list" class="alr scroll grow"></div>
+  </section>
+  <!-- STRIKE LADDER 2: a second expiry-scope ladder side by side with the main
+       one (e.g. 0DTE while the main ladder is aggregate, 1DTE, or any combined
+       set of expiries). Off by default: ▦ panels to show it, ⇱ detach. -->
+  <section class="pane panel col" id="ladder2-panel" data-min="260" data-panel="ladder2" data-label="strike ladder 2">
+    <div class="panel-title pt-nowrap">
+      <span class="pt-strong">STRIKE LADDER 2</span>
+      <span id="ladder2-when" class="dim small"></span>
+      <span class="spacer"></span>
+      <span id="ladder2-scope-tag" class="dim small"></span>
+    </div>
+    <div id="ladder2-scope" class="ls-row small"></div>
+    <div class="chart-wrap grow"><svg id="ladder2-svg"></svg></div>
+    <div id="ladder2-read" class="ladder-read"></div>
+  </section>
+</div>
+
+<footer id="footer" class="dim small"></footer>
+<div id="cal-tip" class="hidden"></div>
+<div id="ladder-tip" class="hidden"></div>
+
+<script src="/vendor/lightweight-charts.standalone.production.js"></script>
+<script src="/app.js?v=ctx70"></script>
+</body>
+</html>
